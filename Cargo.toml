@@ -11,8 +11,8 @@ license = "MIT"
 repository = "https://github.com/Aitemaa/Kalux"
 
 [workspace.dependencies]
-kalux-core = { path = "crates/kalux-core" }
-kalux-decode = { path = "crates/kalux-decode" }
+iris-core = { path = "crates/iris-core" }
+iris-decode = { path = "crates/iris-decode" }
 windows = "0.62"
 windows-numerics = "0.3"
 zune-jpeg = "0.5"

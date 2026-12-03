@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Kalux: instant native image viewer for Windows and Linux" width="100%">
+  <img src="assets/banner.svg" alt="Iris Loupe: instant native image viewer for Windows and Linux" width="100%">
 </p>
 
 <p align="center">
@@ -22,9 +22,9 @@
 
 ---
 
-Instant native image viewer for **Windows** and **Linux (Wayland)** — 100% pure Rust, one portable binary, zero bloat. Built for the thing you actually do: open an image and flip to the next one.
+**Iris Loupe** *(formerly Kalux)* is an instant native image viewer for **Windows** and **Linux (Wayland)** — 100% pure Rust, one portable binary (`iris`), zero bloat. Built for the thing you actually do: open an image and flip to the next one.
 
-Kalux = **Ka**rel + **lux** (Latin for light). Same family as [Kavox](https://github.com/Aitemaa/Kavox), [Kadex](https://github.com/Aitemaa/Kadex) and [Kapix](https://github.com/Aitemaa/Kapix): the same tokens, neutral surfaces and one red accent, with light/dark following your OS theme.
+Named for **Iris** — goddess of the rainbow and the eye's own aperture — and the **I** in the **K · A · R · E · L · I** suite alongside [Klio Pad](https://github.com/Aitemaa/Kadex) (`klio`, notes), [Argus Snap](https://github.com/Aitemaa/Kapix) (`argus`, screenshot & annotation), [Rhea Reel](https://github.com/Aitemaa/Karec) (`rhea`, replay & clip recorder), [Enki Darkroom](https://github.com/Aitemaa/Kalab) (`enki`, non-destructive photo editor), and [Lyra Audio](https://github.com/Aitemaa/Kavox) (`lyra`, soundboard & voice changer): the same tokens, neutral surfaces and one red accent, with light/dark following your OS theme.
 
 - **Decode overlaps window creation:** the opened file starts decoding before the window finishes initializing; folder listing and neighbor preloading (`N±2`) run only after the first frame is on screen.
 - **Native Windows stack:** raw Win32, Direct2D (`HIGH_QUALITY_CUBIC` / `LINEAR` / `NEAREST_NEIGHBOR`), lazy DirectWrite overlays, WIC + `zune-jpeg` decoding, per-monitor DPI v2, and Mica chrome.
@@ -37,28 +37,28 @@ Full requirements: [docs/PRD.md](docs/PRD.md) · Edit Mode spec: [docs/PRD-edit-
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/viewer-dark.png" alt="Kalux in dark theme viewing a Dolomites landscape photograph with the floating zoom pill" width="100%">
+  <img src="docs/screenshots/viewer-dark.png" alt="Iris Loupe in dark theme viewing a Dolomites landscape photograph with the floating zoom pill" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/shortcuts-light.png" alt="Kalux in light theme following system theme with the keyboard shortcuts overlay open" width="100%">
+  <img src="docs/screenshots/shortcuts-light.png" alt="Iris Loupe in light theme following system theme with the keyboard shortcuts overlay open" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/edit-crop-dark.png" alt="Kalux Edit Mode in dark theme showing the interactive crop overlay, live pixel dimension badge, and floating dock" width="100%">
+  <img src="docs/screenshots/edit-crop-dark.png" alt="Iris Loupe Edit Mode in dark theme showing the interactive crop overlay, live pixel dimension badge, and floating dock" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/edit-adjust-light.png" alt="Kalux Edit Mode in light theme showing exposure, contrast, saturation, and warmth tone sliders" width="100%">
+  <img src="docs/screenshots/edit-adjust-light.png" alt="Iris Loupe Edit Mode in light theme showing exposure, contrast, saturation, and warmth tone sliders" width="100%">
 </p>
 
-<sub>Rendered offscreen by Kalux's own renderer (<code>kalux --screenshot assets/demo-photo.jpg ...</code>).</sub>
+<sub>Rendered offscreen by Iris Loupe's own renderer (<code>iris --screenshot assets/demo-photo.jpg ...</code>).</sub>
 
 ## Footprint
 
 Measured on GitHub Actions (`windows-latest`, software WARP, 12 MP 4000×3000 JPEG) and live on **CachyOS + Niri** (Wayland, 12 MP 4000×3000 JPEG & 1376×768 photo):
 
-| Metric | Windows Photos (est.) | **Kalux Win (CI VM)** | **Kalux Linux (Niri)** | PRD target |
+| Metric | Windows Photos (est.) | **Iris Win (CI VM)** | **Iris Linux (Niri)** | PRD target |
 | :--- | :--- | :--- | :--- | :--- |
 | **Release binary** | 150–400 MB install | **0.62 MiB** (647 KB) | **2.08 MiB** (2.1 MB) | ≤ 4.0 MiB |
 | **Private RAM (12 MP open)** | 150–350 MB | **23.6 MB** *(41.5 MB WS)* | **13.4 MB** *(24.3 MB RSS)* | ≤ 50 MB |
@@ -81,7 +81,7 @@ Measured on GitHub Actions (`windows-latest`, software WARP, 12 MP 4000×3000 JP
 | `M` · `\` (hold) | Monochrome toggle · Hold to compare original (Edit Mode) |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo edit step (Edit Mode) |
 | `Ctrl+S` / `Ctrl+Shift+S` | Smart Save / Save Copy (Edit Mode) |
-| `Ctrl+C` · `Shift+E` | Copy edited image · Hand off to Kapix (Edit Mode) |
+| `Ctrl+C` · `Shift+E` | Copy edited image · Hand off to Argus Snap (`argus`) |
 | `F11`, double-click | Fullscreen |
 | `?` | Keyboard shortcuts overlay |
 | `Esc` / `Ctrl+W` | Exit Edit Mode / fullscreen, then close |
@@ -89,15 +89,15 @@ Measured on GitHub Actions (`windows-latest`, software WARP, 12 MP 4000×3000 JP
 ## CLI
 
 ```bash
-kalux path/to/photo.jpg                                  # open an image
-kalux --version                                          # print version
-kalux --bench-startup photo.jpg [--bench-out out.jsonl]  # JSON startup + RAM timings
-kalux --bench-edit photo.jpg [--bench-out out.jsonl]     # Edit Mode RAM + frame + export bench
-kalux --gen-test-image test.jpg 4000 3000                # deterministic 12 MP test JPEG
-kalux --screenshot photo.jpg out.png [--light] [--help|--edit-crop|--edit-adjust]
+iris path/to/photo.jpg                                  # open an image
+iris --version                                          # print version
+iris --bench-startup photo.jpg [--bench-out out.jsonl]  # JSON startup + RAM timings
+iris --bench-edit photo.jpg [--bench-out out.jsonl]     # Edit Mode RAM + frame + export bench
+iris --gen-test-image test.jpg 4000 3000                # deterministic 12 MP test JPEG
+iris --screenshot photo.jpg out.png [--light] [--help|--edit-crop|--edit-adjust]
 ```
 
-On Linux, you can override the auto-detected GTK dark/light theme with `KALUX_THEME=dark` or `KALUX_THEME=light`.
+On Linux, you can override the auto-detected GTK dark/light theme with `IRIS_THEME=dark` or `IRIS_THEME=light`.
 
 ## Building
 
@@ -106,47 +106,47 @@ Requires Rust 1.88+ (edition 2024).
 ### Linux (Wayland / CachyOS + Niri)
 
 ```bash
-cargo build --release -p kalux-app   # → target/release/kalux (~1.8 MiB, zero GUI .so deps)
+cargo build --release -p iris-app    # → target/release/iris (~1.8 MiB, zero GUI .so deps)
 cargo test --workspace
 
-# Install ~/.local/bin/kalux, desktop entry, and icon:
+# Install ~/.local/bin/iris, desktop entry, and icon:
 ./packaging/linux/install.sh
 ```
 
-To make Kalux your default image viewer:
+To make Iris Loupe your default image viewer:
 
 ```bash
-xdg-mime default kalux.desktop image/jpeg image/png image/gif image/webp image/bmp image/tiff
+xdg-mime default iris.desktop image/jpeg image/png image/gif image/webp image/bmp image/tiff
 ```
 
-Kalux sets `app_id = "kalux"` and requests server-side decorations so Niri's `prefer-no-csd` tiles it cleanly with zero titlebar bloat. If you prefer opening Kalux as a centered floating window in Niri, add to `~/.config/niri/config.kdl`:
+Iris sets `app_id = "iris"` and requests server-side decorations so Niri's `prefer-no-csd` tiles it cleanly with zero titlebar bloat. If you prefer opening Iris Loupe as a centered floating window in Niri, add to `~/.config/niri/config.kdl`:
 
 ```kdl
 window-rule {
-    match app-id=r#"^kalux$"#
+    match app-id=r#"^iris$"#
     open-floating true
 }
 ```
 
 ### Windows
 
-Download `kalux-<version>-windows-x64-setup.exe` from the [Releases](https://github.com/Aitemaa/Kalux/releases) page and run it. No admin rights are needed: it installs for your user into `%LOCALAPPDATA%\Programs\Kalux` (choose "for all users" on the first page to install into Program Files instead). It adds:
+Download `iris-<version>-windows-x64-setup.exe` from the [Releases](https://github.com/Aitemaa/Kalux/releases) page and run it. No admin rights are needed: it installs for your user into `%LOCALAPPDATA%\Programs\Iris Loupe` (choose "for all users" on the first page to install into Program Files instead). It adds:
 
-- a Start menu entry, so **Kalux** shows up in Windows search and `Win+R` (`kalux`)
+- a Start menu entry, so **Iris Loupe** shows up in Windows search and `Win+R` (`iris`)
 - optional: a desktop shortcut and an **Open with** entry for JPEG, PNG, GIF, WebP, BMP, ICO, TIFF, HEIC, AVIF, and JXL image files
 - an uninstaller in **Settings → Apps**
 
-A portable zip (`kalux-<version>-windows-x64.zip`) and standalone `kalux.exe` are attached to each release as well. To build from source:
+A portable zip (`iris-<version>-windows-x64.zip`) and standalone `iris.exe` are attached to each release as well. To build from source:
 
 ```powershell
-cargo build --release -p kalux-app   # → target\release\kalux.exe (~647 KB)
+cargo build --release -p iris-app    # → target\release\iris.exe (~647 KB)
 cargo test --workspace
 ```
 
 To build the Inno Setup 6 installer locally on Windows:
 
 ```powershell
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 /DSourceDir="$PWD\target\release" /DOutputDir="$PWD\target\release" packaging\windows\kalux.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 /DSourceDir="$PWD\target\release" /DOutputDir="$PWD\target\release" packaging\windows\iris.iss
 ```
 
 ## License

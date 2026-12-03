@@ -1,30 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-label="Kalux: instant native image viewer for Windows and Linux">
-  <defs><filter id="grain" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.65" numOctaves="3" seed="4" result="noise"/><feColorMatrix in="noise" type="matrix" values="0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0 0 0 0 1" result="grey"/><feComponentTransfer in="grey" result="mask"><feFuncR type="linear" slope="0.883" intercept="0.443"/><feFuncG type="linear" slope="0.883" intercept="0.443"/><feFuncB type="linear" slope="0.883" intercept="0.443"/></feComponentTransfer><feComposite in="SourceGraphic" in2="mask" operator="arithmetic" k1="1" k2="0" k3="0" k4="0"/></filter></defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-label="Iris Loupe: instant native image viewer for Windows and Linux">
+  <defs>
+    <filter id="grain" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.65" numOctaves="3" seed="4" result="noise"/>
+      <feColorMatrix in="noise" type="matrix" values="0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0 0 0 0 1" result="grey"/>
+      <feComponentTransfer in="grey" result="mask">
+        <feFuncR type="linear" slope="0.883" intercept="0.443"/>
+        <feFuncG type="linear" slope="0.883" intercept="0.443"/>
+        <feFuncB type="linear" slope="0.883" intercept="0.443"/>
+      </feComponentTransfer>
+      <feComposite in="SourceGraphic" in2="mask" operator="arithmetic" k1="1" k2="0" k3="0" k4="0"/>
+    </filter>
+  </defs>
   <rect width="1280" height="320" rx="24" fill="#141414"/>
-  <rect x="253.2" y="77.5" width="165" height="165" rx="37.125" fill="#222222"/>
-  <g transform="translate(247.7 72) scale(0.171875)">
+
+  <!-- Iris Loupe 165x165 icon tile centered vertically on the left of the lockup -->
+  <rect x="383" y="77.5" width="165" height="165" rx="37.125" fill="#222222"/>
+  <g transform="translate(377.5 72) scale(0.171875)">
     <circle cx="512" cy="512" r="392" stroke="#4a4a4a" stroke-width="38" fill="none"/>
   </g>
+
   <g filter="url(#grain)">
-    <g transform="translate(247.7 72) scale(0.171875)" stroke="#ffffff" stroke-width="72" stroke-linecap="round">
-      <line x1="327.4" y1="268.0" x2="327.4" y2="756.0"/>
-      <line x1="497.2" y1="445.4" x2="688.6" y2="268.0"/>
-      <line x1="497.2" y1="578.6" x2="688.6" y2="756.0"/>
+    <!-- Split white I inside the icon tile -->
+    <g transform="translate(377.5 72) scale(0.171875)" stroke="#ffffff" stroke-width="72" stroke-linecap="round">
+      <line x1="512" y1="268" x2="512" y2="396"/>
+      <line x1="512" y1="628" x2="512" y2="756"/>
     </g>
-    <g transform="translate(489.2 104) scale(1.12)" stroke="#ffffff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none">
-      <line x1="0.0" y1="0.0" x2="0.0" y2="100.0"/>
-      <line x1="24.1" y1="41.3" x2="74.0" y2="0.0"/>
-      <line x1="24.1" y1="58.7" x2="74.0" y2="100.0"/>
-      <polyline points="110,100 149,0 188,100"/>
-      <polyline points="224,0 224,100 282,100"/>
-      <path d="M314 0 V64 A32 36 0 0 0 378 64 V0"/>
-      <path d="M414 0 480 100M480 0 414 100"/>
+
+    <!-- Stroked geometric wordmark: IRIS (height 100, stroke-width 10, split first I) -->
+    <g transform="translate(612 86)" stroke="#ffffff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <!-- First I (split vertically around the miniature red glint) -->
+      <line x1="12" y1="0" x2="12" y2="26"/>
+      <line x1="12" y1="74" x2="12" y2="100"/>
+      <!-- R -->
+      <line x1="58" y1="0" x2="58" y2="100"/>
+      <path d="M58 0 H96 A27 27 0 0 1 96 54 H58"/>
+      <line x1="94" y1="54" x2="124" y2="100"/>
+      <!-- Second I -->
+      <line x1="166" y1="0" x2="166" y2="100"/>
+      <!-- S -->
+      <path d="M269 17 C264 4 252 0 239 0 C221 0 209 10 209 24 C209 39 221 45 241 49 C261 53 273 60 273 75 C273 90 260 100 241 100 C226 100 214 95 208 83"/>
     </g>
   </g>
-  <g transform="translate(247.7 72) scale(0.171875)">
-    <path d="M425.4 446 Q425.4 512 480.4 512 Q425.4 512 425.4 578 Q425.4 512 370.4 512 Q425.4 512 425.4 446 Z" fill="#e8262d"/>
+
+  <!-- Signature red 4-point glint inside icon tile -->
+  <g transform="translate(377.5 72) scale(0.171875)">
+    <path d="M512 448 Q512 512 572 512 Q512 512 512 576 Q512 512 452 512 Q512 512 512 448 Z" fill="#e8262d"/>
   </g>
-  <g transform="translate(489.2 104) scale(1.12)">
-    <path d="M13.6 40.5 Q13.6 50 21.6 50 Q13.6 50 13.6 59.5 Q13.6 50 5.6 50 Q13.6 50 13.6 40.5 Z" fill="#e8262d"/>
+
+  <!-- Miniature red 4-point glint inside the first split I of IRIS -->
+  <g transform="translate(612 86)">
+    <path d="M12 36 Q12 50 24 50 Q12 50 12 64 Q12 50 0 50 Q12 50 12 36 Z" fill="#e8262d"/>
+  </g>
+
+  <!-- Lighter tracked editorial subtitle: LOUPE -->
+  <g transform="translate(612 213)" stroke="#9a9892" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- L -->
+    <path d="M6 0 V24 H21"/>
+    <!-- O -->
+    <ellipse cx="76" cy="12" rx="11" ry="12"/>
+    <!-- U -->
+    <path d="M131 0 V14.5 A9.5 9.5 0 0 0 150 14.5 V0"/>
+    <!-- P -->
+    <path d="M197 24 V0 H207.5 A6.5 6.5 0 0 1 207.5 13 H197"/>
+    <!-- E -->
+    <path d="M271 0 H255 V24 H271 M255 12 H268"/>
   </g>
 </svg>

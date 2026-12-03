@@ -1,4 +1,4 @@
-# AGENTS.md: rules for anyone (human or AI) writing code in Kalux
+# AGENTS.md: rules for anyone (human or AI) writing code in Iris Loupe
 
 Read [docs/PRD.md](docs/PRD.md) first. The performance budgets in §5 are release blockers.
 
@@ -6,11 +6,11 @@ Read [docs/PRD.md](docs/PRD.md) first. The performance budgets in §5 are releas
 
 | Crate | Purpose | Builds on Linux? |
 |---|---|---|
-| `kalux-core` | Image types, playlist and natural sort, view math, byte LRU, keymap. **No deps.** | yes (tests run on Linux) |
-| `kalux-decode` | `decode_file` (zune-jpeg on all platforms, WIC on Windows) + `ImageStore` worker pool / cache / preload | yes (WIC parts behind `cfg(windows)`) |
-| `kalux-app` | `kalux.exe`: raw Win32 window, Direct2D renderer, input, `--bench-startup` | `cargo check --target x86_64-pc-windows-msvc` only |
+| `iris-core` | Image types, playlist and natural sort, view math, byte LRU, keymap. **No deps.** | yes (tests run on Linux) |
+| `iris-decode` | `decode_file` (zune-jpeg + portable pure-Rust codecs on Linux, WIC on Windows) + `ImageStore` worker pool / cache / preload | yes (WIC parts behind `cfg(windows)`) |
+| `iris-app` | `iris` / `iris.exe`: raw Win32 + Direct2D window on Windows, native Wayland (`wayrs-client` + `wl_shm`) on Linux, input, `--bench-startup`, `--bench-edit`, `--screenshot` | yes (native Linux + `cargo check --target x86_64-pc-windows-msvc`) |
 
-The public APIs of `kalux-core` and `kalux-decode` are the **contract** between crates. Do not change a public signature without updating every consumer in the same change.
+The public APIs of `iris-core` and `iris-decode` are the **contract** between crates. Do not change a public signature without updating every consumer in the same change.
 
 ## Hard rules
 - **Pure Rust.** No `cc`, `cmake`, C libraries, WebView, `winit` or `wgpu` (CI enforces this). Windows APIs only through the `windows` crate (0.62).
@@ -24,7 +24,8 @@ The public APIs of `kalux-core` and `kalux-decode` are the **contract** between 
 
 ## Local verification (Linux dev box)
 ```bash
-cargo test -p kalux-core -p kalux-decode
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings   # type-checks Win32 code
 cargo fmt --all --check
 ```
