@@ -24,7 +24,7 @@
 
 **Iris Loupe** *(formerly Kalux)* is an instant native image viewer for **Windows** and **Linux (Wayland)** — 100% pure Rust, one portable binary (`iris`), zero bloat. Built for the thing you actually do: open an image and flip to the next one.
 
-Named for **Iris** — goddess of the rainbow and the eye's own aperture — and the **I** in the **K · A · R · E · L · I** suite alongside [Klio Pad](https://github.com/Aitemaa/Kadex) (`klio`, notes), [Argus Snap](https://github.com/Aitemaa/Kapix) (`argus`, screenshot & annotation), [Rhea Reel](https://github.com/Aitemaa/Karec) (`rhea`, replay & clip recorder), [Enki Darkroom](https://github.com/Aitemaa/Kalab) (`enki`, non-destructive photo editor), and [Lyra Audio](https://github.com/Aitemaa/Kavox) (`lyra`, soundboard & voice changer): the same tokens, neutral surfaces and one red accent, with light/dark following your OS theme.
+Named for **Iris** — goddess of the rainbow and the eye's own aperture — and the **I** in the **K · A · R · E · L · I** suite alongside [Klio Pad](https://github.com/Aitemaa/Klio) (`klio`, notes), [Argus Snap](https://github.com/Aitemaa/Argus) (`argus`, screenshot & annotation), [Rhea Reel](https://github.com/Aitemaa/Rhea) (`rhea`, replay & clip recorder), [Enki Darkroom](https://github.com/Aitemaa/Enki) (`enki`, non-destructive photo editor), and [Lyra Audio](https://github.com/Aitemaa/Lyra) (`lyra`, soundboard & voice changer): the same tokens, neutral surfaces and one red accent, with light/dark following your OS theme.
 
 - **Decode overlaps window creation:** the opened file starts decoding before the window finishes initializing; folder listing and neighbor preloading (`N±2`) run only after the first frame is on screen.
 - **Native Windows stack:** raw Win32, Direct2D (`HIGH_QUALITY_CUBIC` / `LINEAR` / `NEAREST_NEIGHBOR`), lazy DirectWrite overlays, WIC + `zune-jpeg` decoding, per-monitor DPI v2, and Mica chrome.
@@ -130,7 +130,7 @@ window-rule {
 
 ### Windows
 
-Download `iris-<version>-windows-x64-setup.exe` from the [Releases](https://github.com/Aitemaa/Kalux/releases) page and run it. No admin rights are needed: it installs for your user into `%LOCALAPPDATA%\Programs\Iris Loupe` (choose "for all users" on the first page to install into Program Files instead). It adds:
+Download `iris-<version>-windows-x64-setup.exe` from the [Releases](https://github.com/Aitemaa/Iris/releases) page and run it. No admin rights are needed: it installs for your user into `%LOCALAPPDATA%\Programs\Iris Loupe` (choose "for all users" on the first page to install into Program Files instead). It adds:
 
 - a Start menu entry, so **Iris Loupe** shows up in Windows search and `Win+R` (`iris`)
 - optional: a desktop shortcut and an **Open with** entry for JPEG, PNG, GIF, WebP, BMP, ICO, TIFF, HEIC, AVIF, and JXL image files
