@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "iris-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ab_glyph",
  "embed-manifest",
@@ -219,11 +219,11 @@ dependencies = [
 
 [[package]]
 name = "iris-core"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "iris-decode"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "crossbeam-channel",
  "gif",
