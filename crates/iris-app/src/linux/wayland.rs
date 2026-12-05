@@ -379,6 +379,10 @@ impl WaylandApp {
         }
     }
 
+    fn has_multiple_images(&self) -> bool {
+        self.playlist.as_ref().is_some_and(|p| p.len() > 1)
+    }
+
     fn can_show_viewer_bar(&self) -> bool {
         self.edit.is_none()
             && self.current_image.is_some()
@@ -388,9 +392,23 @@ impl WaylandApp {
             && self.bench.is_none()
     }
 
+    fn can_show_viewer_nav(&self) -> bool {
+        self.edit.is_none() && self.has_multiple_images() && !self.show_help && self.bench.is_none()
+    }
+
+    fn can_show_any_viewer_ui(&self) -> bool {
+        self.can_show_viewer_bar() || self.can_show_viewer_nav()
+    }
+
     fn viewer_bar_layout(&self) -> ViewerBarLayout {
         let (pw, ph) = self.physical_size();
-        ViewerBarLayout::compute(pw, ph, self.scale_f32())
+        ViewerBarLayout::compute(
+            pw,
+            ph,
+            self.scale_f32(),
+            self.can_show_viewer_bar(),
+            self.can_show_viewer_nav(),
+        )
     }
 
     fn hide_viewer_bar(&mut self, conn: &mut Connection<Self>) {
@@ -405,7 +423,7 @@ impl WaylandApp {
     }
 
     fn handle_viewer_pointer_motion(&mut self, conn: &mut Connection<Self>) {
-        if !self.can_show_viewer_bar() {
+        if !self.can_show_any_viewer_ui() {
             self.hide_viewer_bar(conn);
             return;
         }
@@ -424,7 +442,7 @@ impl WaylandApp {
             changed = true;
         }
 
-        // Keep pill visible while hovering over it; otherwise auto-hide after 2 s.
+        // Keep controls visible while hovering over them; otherwise auto-hide after 2 s.
         self.viewer_bar_hide_at = if in_bar {
             None
         } else {
@@ -438,7 +456,7 @@ impl WaylandApp {
     }
 
     fn handle_viewer_bar_click(&mut self, conn: &mut Connection<Self>) -> bool {
-        if !self.viewer_bar_visible || !self.can_show_viewer_bar() {
+        if !self.viewer_bar_visible || !self.can_show_any_viewer_ui() {
             return false;
         }
         let phys = self.pointer_pos_physical();
@@ -446,10 +464,23 @@ impl WaylandApp {
         if let Some(btn) = layout.hit_test(phys) {
             self.last_left_click = None;
             self.dragging = false;
-            self.hide_viewer_bar(conn);
             match btn {
-                ViewerButton::Edit => self.enter_edit_mode(conn, EditTab::Crop),
-                ViewerButton::Help => self.handle_action(conn, Action::ShowHelp),
+                ViewerButton::Edit => {
+                    self.hide_viewer_bar(conn);
+                    self.enter_edit_mode(conn, EditTab::Crop);
+                }
+                ViewerButton::Help => {
+                    self.hide_viewer_bar(conn);
+                    self.handle_action(conn, Action::ShowHelp);
+                }
+                ViewerButton::Prev => {
+                    self.viewer_bar_hide_at = None;
+                    self.handle_action(conn, Action::Prev);
+                }
+                ViewerButton::Next => {
+                    self.viewer_bar_hide_at = None;
+                    self.handle_action(conn, Action::Next);
+                }
             }
             return true;
         }
@@ -491,9 +522,11 @@ impl WaylandApp {
     fn open_file(&mut self, conn: &mut Connection<Self>, path: PathBuf, rescan: bool) {
         self.edit = None;
         self.compare_via_dock = false;
-        self.viewer_bar_visible = false;
-        self.viewer_bar_hide_at = None;
-        self.hovered_viewer_button = None;
+        if rescan {
+            self.viewer_bar_visible = false;
+            self.viewer_bar_hide_at = None;
+            self.hovered_viewer_button = None;
+        }
         self.focused_path = Some(path.clone());
         self.error = None;
         self.full_res_requested = false;
@@ -1295,6 +1328,9 @@ impl WaylandApp {
             let focused = pl.current().to_path_buf();
             self.playlist = Some(pl);
             self.update_title(conn);
+            if self.viewer_bar_visible {
+                self.needs_redraw = true;
+            }
             if self.edit.is_none() && self.focused_path.as_deref() == Some(focused.as_path()) {
                 let _ = self.store.focus(&focused, &neighbors, self.decode_target);
             }
@@ -1651,6 +1687,7 @@ impl WaylandApp {
         let shm = self.shm;
         let scale = self.scale_f32();
         let show_viewer_bar = self.viewer_bar_visible && self.can_show_viewer_bar();
+        let show_viewer_nav = self.viewer_bar_visible && self.can_show_viewer_nav();
         let Ok((_slot_idx, buffer, pixels)) =
             self.swapchain.acquire(conn, shm, pw, ph, |state, idx| {
                 state.swapchain.mark_released(idx);
@@ -1712,6 +1749,7 @@ impl WaylandApp {
             toast: self.toast.as_deref(),
             show_help: self.show_help && self.edit.is_none(),
             show_viewer_bar,
+            show_viewer_nav,
             hovered_viewer_button: self.hovered_viewer_button,
         };
         self.overlay.draw(&mut canvas, scale, self.palette, &ov);

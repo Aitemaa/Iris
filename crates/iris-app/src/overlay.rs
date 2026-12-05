@@ -10,8 +10,9 @@ use iris_core::action::help_rows;
 use iris_core::{Palette, Rgba, ViewerBarLayout, ViewerButton};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1RenderTarget,
-    ID2D1SolidColorBrush,
+    D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -40,6 +41,7 @@ pub struct OverlayView<'a> {
     pub toast: Option<&'a str>,
     pub show_help: bool,
     pub show_viewer_bar: bool,
+    pub show_viewer_nav: bool,
     pub hovered_viewer_button: Option<ViewerButton>,
 }
 
@@ -51,6 +53,7 @@ impl OverlayView<'_> {
             || self.toast.is_some()
             || self.show_help
             || self.show_viewer_bar
+            || self.show_viewer_nav
     }
 }
 
@@ -90,6 +93,7 @@ pub struct OverlayRenderer {
     dwrite: Option<IDWriteFactory>,
     formats: Option<TextFormats>,
     brushes: Option<TargetBrushes>,
+    round_stroke: Option<ID2D1StrokeStyle>,
 }
 
 impl OverlayRenderer {
@@ -135,8 +139,18 @@ impl OverlayRenderer {
             self.draw_toast(target, w, h, scale, toast);
         }
 
-        if view.show_viewer_bar && !view.show_help && view.error.is_none() {
-            self.draw_viewer_bar(target, client, scale, view.hovered_viewer_button);
+        let draw_bar = view.show_viewer_bar && !view.show_help && view.error.is_none();
+        let draw_nav = view.show_viewer_nav && !view.show_help;
+        if draw_bar || draw_nav {
+            self.ensure_round_stroke(target);
+            self.draw_viewer_bar(
+                target,
+                client,
+                scale,
+                draw_bar,
+                draw_nav,
+                view.hovered_viewer_button,
+            );
         }
 
         if view.show_help {
@@ -716,11 +730,33 @@ impl OverlayRenderer {
         );
     }
 
+    fn ensure_round_stroke(&mut self, target: &ID2D1RenderTarget) {
+        if self.round_stroke.is_some() {
+            return;
+        }
+        // SAFETY: `target` is a valid D2D render target; `GetFactory` returns its owning factory.
+        let Ok(factory) = (unsafe { target.GetFactory() }) else {
+            return;
+        };
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            ..Default::default()
+        };
+        // SAFETY: Valid factory and stroke style properties with no custom dashes.
+        if let Ok(style) = unsafe { factory.CreateStrokeStyle(&props, None) } {
+            self.round_stroke = Some(style);
+        }
+    }
+
     fn draw_viewer_bar(
         &self,
         target: &ID2D1RenderTarget,
         client: (u32, u32),
         s: f32,
+        show_bar: bool,
+        show_nav: bool,
         hovered: Option<ViewerButton>,
     ) {
         let Some(formats) = self.formats.as_ref() else {
@@ -730,157 +766,218 @@ impl OverlayRenderer {
             return;
         };
 
-        let layout = ViewerBarLayout::compute(client.0, client.1, s);
-        let p = layout.panel;
-        let panel_rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: p.x,
-                top: p.y,
-                right: p.x + p.w,
-                bottom: p.y + p.h,
-            },
-            radiusX: 10.0 * s,
-            radiusY: 10.0 * s,
-        };
-        // SAFETY: Valid D2D render target and brushes.
-        unsafe {
-            target.FillRoundedRectangle(&panel_rr, &brushes.viewer_panel_bg);
-            target.DrawRoundedRectangle(&panel_rr, &brushes.key_border, 1.0 * s, None);
-        }
-
-        // --- Edit (E) button ---
-        let er = layout.edit;
-        let edit_hovered = hovered == Some(ViewerButton::Edit);
-        let edit_rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: er.x,
-                top: er.y,
-                right: er.x + er.w,
-                bottom: er.y + er.h,
-            },
-            radiusX: 6.0 * s,
-            radiusY: 6.0 * s,
-        };
-        let (edit_bg, edit_border, edit_fg, badge_bg, badge_border, badge_fg) = if edit_hovered {
-            (
-                &brushes.accent_red,
-                None,
-                &brushes.white,
-                &brushes.white_badge_bg,
-                None,
-                &brushes.white,
-            )
-        } else {
-            (
-                &brushes.key_bg,
-                Some(&brushes.panel_border),
-                &brushes.text_primary,
-                &brushes.panel_solid,
-                Some(&brushes.key_border),
-                &brushes.text_muted,
-            )
-        };
-        // SAFETY: Valid D2D render target and brushes.
-        unsafe {
-            target.FillRoundedRectangle(&edit_rr, edit_bg);
-            if let Some(border) = edit_border {
-                target.DrawRoundedRectangle(&edit_rr, border, 1.0 * s, None);
-            }
-        }
-
-        // Crisp 45-degree vector pencil icon on the left side of the Edit button.
-        let icx = er.x + 13.5 * s;
-        let icy = er.y + er.h * 0.5;
-        let sw = 1.35 * s;
-        let seg = |x0: f32, y0: f32, x1: f32, y1: f32| {
-            // SAFETY: Valid D2D render target and solid color brush.
-            unsafe {
-                target.DrawLine(
-                    Vector2 {
-                        X: icx + x0 * s,
-                        Y: icy + y0 * s,
-                    },
-                    Vector2 {
-                        X: icx + x1 * s,
-                        Y: icy + y1 * s,
-                    },
-                    edit_fg,
-                    sw,
-                    None,
-                );
-            }
-        };
-        seg(-4.5, 4.5, -4.5, 1.9);
-        seg(-4.5, 4.5, -1.9, 4.5);
-        seg(-4.5, 1.9, 1.9, -4.5);
-        seg(-1.9, 4.5, 4.5, -1.9);
-        seg(1.9, -4.5, 4.5, -1.9);
-        seg(0.5, -3.1, 3.1, -0.5);
-
-        // Shortcut keycap badge ("E") on the right side of the Edit button.
-        let badge_sz = 18.0 * s;
-        let badge_x = er.x + er.w - badge_sz - 6.0 * s;
-        let badge_y = er.y + (er.h - badge_sz) * 0.5;
-        let badge_rect = D2D_RECT_F {
-            left: badge_x,
-            top: badge_y,
-            right: badge_x + badge_sz,
-            bottom: badge_y + badge_sz,
-        };
-        let badge_rr = D2D1_ROUNDED_RECT {
-            rect: badge_rect,
-            radiusX: 4.0 * s,
-            radiusY: 4.0 * s,
-        };
-        // SAFETY: Valid D2D render target and brushes.
-        unsafe {
-            target.FillRoundedRectangle(&badge_rr, badge_bg);
-            if let Some(border) = badge_border {
-                target.DrawRoundedRectangle(&badge_rr, border, 1.0 * s, None);
-            }
-        }
-
-        draw_text(
-            target,
-            "Edit",
-            &formats.viewer_label,
-            D2D_RECT_F {
-                left: er.x + 23.5 * s,
-                top: er.y,
-                right: badge_x - 2.0 * s,
-                bottom: er.y + er.h,
-            },
-            edit_fg,
-        );
-        draw_text(target, "E", &formats.viewer_key, badge_rect, badge_fg);
-
-        // --- "?" shortcuts button ---
-        let hr = layout.help;
-        let help_hovered = hovered == Some(ViewerButton::Help);
-        let help_rect = D2D_RECT_F {
-            left: hr.x,
-            top: hr.y,
-            right: hr.x + hr.w,
-            bottom: hr.y + hr.h,
-        };
-        if help_hovered {
-            let help_rr = D2D1_ROUNDED_RECT {
-                rect: help_rect,
-                radiusX: 6.0 * s,
-                radiusY: 6.0 * s,
+        let layout = ViewerBarLayout::compute(client.0, client.1, s, show_bar, show_nav);
+        if let (Some(p), Some(er), Some(hr)) = (layout.panel, layout.edit, layout.help) {
+            let panel_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: p.x,
+                    top: p.y,
+                    right: p.x + p.w,
+                    bottom: p.y + p.h,
+                },
+                radiusX: 10.0 * s,
+                radiusY: 10.0 * s,
             };
             // SAFETY: Valid D2D render target and brushes.
             unsafe {
-                target.FillRoundedRectangle(&help_rr, &brushes.surface_2);
-                target.DrawRoundedRectangle(&help_rr, &brushes.key_border, 1.0 * s, None);
+                target.FillRoundedRectangle(&panel_rr, &brushes.viewer_panel_bg);
+                target.DrawRoundedRectangle(&panel_rr, &brushes.key_border, 1.0 * s, None);
+            }
+
+            // --- Edit (E) button ---
+            let edit_hovered = hovered == Some(ViewerButton::Edit);
+            let edit_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: er.x,
+                    top: er.y,
+                    right: er.x + er.w,
+                    bottom: er.y + er.h,
+                },
+                radiusX: 6.0 * s,
+                radiusY: 6.0 * s,
+            };
+            let (edit_bg, edit_border, edit_fg, badge_bg, badge_border, badge_fg) = if edit_hovered
+            {
+                (
+                    &brushes.accent_red,
+                    None,
+                    &brushes.white,
+                    &brushes.white_badge_bg,
+                    None,
+                    &brushes.white,
+                )
+            } else {
+                (
+                    &brushes.key_bg,
+                    Some(&brushes.panel_border),
+                    &brushes.text_primary,
+                    &brushes.panel_solid,
+                    Some(&brushes.key_border),
+                    &brushes.text_muted,
+                )
+            };
+            // SAFETY: Valid D2D render target and brushes.
+            unsafe {
+                target.FillRoundedRectangle(&edit_rr, edit_bg);
+                if let Some(border) = edit_border {
+                    target.DrawRoundedRectangle(&edit_rr, border, 1.0 * s, None);
+                }
+            }
+
+            // Crisp 45-degree vector pencil icon on the left side of the Edit button.
+            let icx = er.x + 13.5 * s;
+            let icy = er.y + er.h * 0.5;
+            let sw = 1.35 * s;
+            let seg = |x0: f32, y0: f32, x1: f32, y1: f32| {
+                // SAFETY: Valid D2D render target and solid color brush.
+                unsafe {
+                    target.DrawLine(
+                        Vector2 {
+                            X: icx + x0 * s,
+                            Y: icy + y0 * s,
+                        },
+                        Vector2 {
+                            X: icx + x1 * s,
+                            Y: icy + y1 * s,
+                        },
+                        edit_fg,
+                        sw,
+                        None,
+                    );
+                }
+            };
+            seg(-4.5, 4.5, -4.5, 1.9);
+            seg(-4.5, 4.5, -1.9, 4.5);
+            seg(-4.5, 1.9, 1.9, -4.5);
+            seg(-1.9, 4.5, 4.5, -1.9);
+            seg(1.9, -4.5, 4.5, -1.9);
+            seg(0.5, -3.1, 3.1, -0.5);
+
+            // Shortcut keycap badge ("E") on the right side of the Edit button.
+            let badge_sz = 18.0 * s;
+            let badge_x = er.x + er.w - badge_sz - 6.0 * s;
+            let badge_y = er.y + (er.h - badge_sz) * 0.5;
+            let badge_rect = D2D_RECT_F {
+                left: badge_x,
+                top: badge_y,
+                right: badge_x + badge_sz,
+                bottom: badge_y + badge_sz,
+            };
+            let badge_rr = D2D1_ROUNDED_RECT {
+                rect: badge_rect,
+                radiusX: 4.0 * s,
+                radiusY: 4.0 * s,
+            };
+            // SAFETY: Valid D2D render target and brushes.
+            unsafe {
+                target.FillRoundedRectangle(&badge_rr, badge_bg);
+                if let Some(border) = badge_border {
+                    target.DrawRoundedRectangle(&badge_rr, border, 1.0 * s, None);
+                }
+            }
+
+            draw_text(
+                target,
+                "Edit",
+                &formats.viewer_label,
+                D2D_RECT_F {
+                    left: er.x + 23.5 * s,
+                    top: er.y,
+                    right: badge_x - 2.0 * s,
+                    bottom: er.y + er.h,
+                },
+                edit_fg,
+            );
+            draw_text(target, "E", &formats.viewer_key, badge_rect, badge_fg);
+
+            // --- "?" shortcuts button ---
+            let help_hovered = hovered == Some(ViewerButton::Help);
+            let help_rect = D2D_RECT_F {
+                left: hr.x,
+                top: hr.y,
+                right: hr.x + hr.w,
+                bottom: hr.y + hr.h,
+            };
+            if help_hovered {
+                let help_rr = D2D1_ROUNDED_RECT {
+                    rect: help_rect,
+                    radiusX: 6.0 * s,
+                    radiusY: 6.0 * s,
+                };
+                // SAFETY: Valid D2D render target and brushes.
+                unsafe {
+                    target.FillRoundedRectangle(&help_rr, &brushes.surface_2);
+                    target.DrawRoundedRectangle(&help_rr, &brushes.key_border, 1.0 * s, None);
+                }
+            }
+            let help_fg = if help_hovered {
+                &brushes.text_primary
+            } else {
+                &brushes.text_muted
+            };
+            draw_text(target, "?", &formats.viewer_help, help_rect, help_fg);
+        }
+
+        // --- Left / Right Prev & Next floating buttons ---
+        let stroke = self.round_stroke.as_ref();
+        for (btn, rect_opt, dir) in [
+            (ViewerButton::Prev, layout.prev, -1.0_f32),
+            (ViewerButton::Next, layout.next, 1.0_f32),
+        ] {
+            let Some(r) = rect_opt else { continue };
+            let is_hovered = hovered == Some(btn);
+            let bg = if is_hovered {
+                &brushes.surface_2
+            } else {
+                &brushes.viewer_panel_bg
+            };
+            let fg = if is_hovered {
+                &brushes.text_primary
+            } else {
+                &brushes.text_muted
+            };
+            let nav_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: r.x,
+                    top: r.y,
+                    right: r.x + r.w,
+                    bottom: r.y + r.h,
+                },
+                radiusX: 10.0 * s,
+                radiusY: 10.0 * s,
+            };
+            let cx = r.x + r.w * 0.5;
+            let cy = r.y + r.h * 0.5;
+            let tip_x = cx + dir * 3.5 * s;
+            let wing_x = cx - dir * 2.5 * s;
+            let wing_dy = 6.0 * s;
+            let sw = 1.85 * s;
+            // SAFETY: Valid D2D render target, brushes, and optional round stroke style.
+            unsafe {
+                target.FillRoundedRectangle(&nav_rr, bg);
+                target.DrawRoundedRectangle(&nav_rr, &brushes.key_border, 1.0 * s, None);
+                target.DrawLine(
+                    Vector2 {
+                        X: wing_x,
+                        Y: cy - wing_dy,
+                    },
+                    Vector2 { X: tip_x, Y: cy },
+                    fg,
+                    sw,
+                    stroke,
+                );
+                target.DrawLine(
+                    Vector2 { X: tip_x, Y: cy },
+                    Vector2 {
+                        X: wing_x,
+                        Y: cy + wing_dy,
+                    },
+                    fg,
+                    sw,
+                    stroke,
+                );
             }
         }
-        let help_fg = if help_hovered {
-            &brushes.text_primary
-        } else {
-            &brushes.text_muted
-        };
-        draw_text(target, "?", &formats.viewer_help, help_rect, help_fg);
     }
 }
 

@@ -477,6 +477,9 @@ impl AppState {
             .unwrap_or_else(|| scanned.current().to_path_buf());
         self.playlist = Some(scanned);
         self.update_title(hwnd);
+        if self.viewer_bar_visible {
+            invalidate(hwnd);
+        }
 
         // Preload N±radius neighbors only when not in Edit Mode so RAM stays strictly bounded.
         if self.edit.is_none() {
@@ -1417,6 +1420,10 @@ impl AppState {
         false
     }
 
+    fn has_multiple_images(&self) -> bool {
+        self.playlist.as_ref().is_some_and(|p| p.len() > 1)
+    }
+
     fn can_show_viewer_bar(&self) -> bool {
         self.edit.is_none()
             && self.current_image.is_some()
@@ -1426,8 +1433,22 @@ impl AppState {
             && self.bench.is_none()
     }
 
+    fn can_show_viewer_nav(&self) -> bool {
+        self.edit.is_none() && self.has_multiple_images() && !self.show_help && self.bench.is_none()
+    }
+
+    fn can_show_any_viewer_ui(&self) -> bool {
+        self.can_show_viewer_bar() || self.can_show_viewer_nav()
+    }
+
     fn viewer_bar_layout(&self) -> ViewerBarLayout {
-        ViewerBarLayout::compute(self.client_size.0, self.client_size.1, self.dpi_scale())
+        ViewerBarLayout::compute(
+            self.client_size.0,
+            self.client_size.1,
+            self.dpi_scale(),
+            self.can_show_viewer_bar(),
+            self.can_show_viewer_nav(),
+        )
     }
 
     fn hide_viewer_bar(&mut self, hwnd: HWND) {
@@ -1442,7 +1463,7 @@ impl AppState {
     }
 
     fn handle_viewer_mouse_move(&mut self, hwnd: HWND, lp: LPARAM) {
-        if !self.can_show_viewer_bar() {
+        if !self.can_show_any_viewer_ui() {
             self.hide_viewer_bar(hwnd);
             return;
         }
@@ -1478,11 +1499,11 @@ impl AppState {
         }
 
         if in_bar {
-            // Keep pill visible while hovering over it.
+            // Keep controls visible while hovering over them.
             // SAFETY: `hwnd` is valid.
             let _ = unsafe { KillTimer(Some(hwnd), TIMER_VIEWER_BAR) };
         } else {
-            // Auto-hide after 2 s of mouse inactivity outside the pill.
+            // Auto-hide after 2 s of mouse inactivity outside the controls.
             // SAFETY: `hwnd` is valid; resets one-shot auto-hide timer.
             unsafe {
                 SetTimer(Some(hwnd), TIMER_VIEWER_BAR, VIEWER_BAR_HIDE_MS, None);
@@ -1500,7 +1521,7 @@ impl AppState {
     }
 
     fn handle_viewer_bar_click(&mut self, hwnd: HWND, lp: LPARAM) -> bool {
-        if !self.viewer_bar_visible || !self.can_show_viewer_bar() {
+        if !self.viewer_bar_visible || !self.can_show_any_viewer_ui() {
             return false;
         }
         let phys = (
@@ -1509,10 +1530,27 @@ impl AppState {
         );
         let layout = self.viewer_bar_layout();
         if let Some(btn) = layout.hit_test(phys) {
-            self.hide_viewer_bar(hwnd);
             match btn {
-                ViewerButton::Edit => self.enter_edit_mode(hwnd, EditTab::Crop),
-                ViewerButton::Help => self.handle_action(hwnd, Action::ShowHelp),
+                ViewerButton::Edit => {
+                    self.hide_viewer_bar(hwnd);
+                    self.enter_edit_mode(hwnd, EditTab::Crop);
+                }
+                ViewerButton::Help => {
+                    self.hide_viewer_bar(hwnd);
+                    self.handle_action(hwnd, Action::ShowHelp);
+                }
+                ViewerButton::Prev => {
+                    // Keep nav buttons visible while clicking through images.
+                    // SAFETY: `hwnd` is valid.
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_VIEWER_BAR) };
+                    self.handle_action(hwnd, Action::Prev);
+                }
+                ViewerButton::Next => {
+                    // Keep nav buttons visible while clicking through images.
+                    // SAFETY: `hwnd` is valid.
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_VIEWER_BAR) };
+                    self.handle_action(hwnd, Action::Next);
+                }
             }
             return true;
         }
@@ -1925,6 +1963,7 @@ impl AppState {
             toast: self.toast.as_deref(),
             show_help: self.show_help && self.edit.is_none(),
             show_viewer_bar: self.viewer_bar_visible && self.can_show_viewer_bar(),
+            show_viewer_nav: self.viewer_bar_visible && self.can_show_viewer_nav(),
             hovered_viewer_button: self.hovered_viewer_button,
         };
 
