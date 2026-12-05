@@ -123,15 +123,16 @@ pub fn render_screenshot(opts: &ScreenshotOptions) -> Result<(), String> {
             }
         }
 
+        let show_viewer =
+            opts.show_viewer_bar && opts.edit_mode == ScreenshotEditMode::None && !opts.show_help;
         let ov = OverlayView {
             empty_hint: false,
             error: None,
             loading_label: None,
             toast: opts.toast.as_deref(),
             show_help: opts.show_help,
-            show_viewer_bar: opts.show_viewer_bar
-                && opts.edit_mode == ScreenshotEditMode::None
-                && !opts.show_help,
+            show_viewer_bar: show_viewer,
+            show_viewer_nav: show_viewer,
             hovered_viewer_button: None,
         };
         overlay.draw(&mut client_canvas, 1.0, palette, &ov);

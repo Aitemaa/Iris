@@ -169,15 +169,16 @@ pub fn render_screenshot(opts: &ScreenshotOptions) -> Result<(), String> {
 
     let mut overlays = OverlayRenderer::default();
     let mut edit_ui = EditUiRenderer::default();
+    let show_viewer =
+        opts.show_viewer_bar && opts.edit_mode == ScreenshotEditMode::None && !opts.show_help;
     let overlay_view = OverlayView {
         empty_hint: false,
         error: None,
         loading_label: None,
         toast: opts.toast.as_deref(),
         show_help: opts.show_help,
-        show_viewer_bar: opts.show_viewer_bar
-            && opts.edit_mode == ScreenshotEditMode::None
-            && !opts.show_help,
+        show_viewer_bar: show_viewer,
+        show_viewer_nav: show_viewer,
         hovered_viewer_button: None,
     };
 

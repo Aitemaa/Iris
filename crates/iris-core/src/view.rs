@@ -180,81 +180,134 @@ impl View {
     }
 }
 
-/// Interactive controls inside the auto-hiding top-right Viewer Mode pill.
+/// Interactive controls inside the auto-hiding Viewer Mode overlays
+/// (top-right `Edit (E)` + `?` pill, and left/right `Prev` / `Next` arrows).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ViewerButton {
     Edit,
     Help,
+    Prev,
+    Next,
 }
 
-/// Physical-pixel geometry for the top-right Viewer Mode floating pill (`Edit (E)` + `?`).
+/// Physical-pixel geometry for the Viewer Mode floating controls:
+/// - optional top-right floating pill (`Edit (E)` + `?`)
+/// - optional left/right edge navigation buttons (`Prev` / `Next`)
 ///
 /// Shared across Windows (Direct2D) and Linux (Wayland `wl_shm`) so hit-testing and visuals
 /// match pixel-for-pixel.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ViewerBarLayout {
-    pub panel: Rect,
-    pub edit: Rect,
-    pub help: Rect,
+    pub panel: Option<Rect>,
+    pub edit: Option<Rect>,
+    pub help: Option<Rect>,
+    pub prev: Option<Rect>,
+    pub next: Option<Rect>,
 }
 
 impl ViewerBarLayout {
-    /// Compute top-right viewer pill geometry for client size `(client_w, client_h)` at `scale >= 1.0`.
-    pub fn compute(client_w: u32, client_h: u32, scale: f32) -> Self {
+    /// Compute viewer overlay geometry for client size `(client_w, client_h)` at `scale >= 1.0`.
+    ///
+    /// - `show_bar`: include the top-right `Edit (E)` + `?` pill.
+    /// - `show_nav`: include the left/right edge `Prev` / `Next` buttons.
+    pub fn compute(
+        client_w: u32,
+        client_h: u32,
+        scale: f32,
+        show_bar: bool,
+        show_nav: bool,
+    ) -> Self {
         let s = scale.max(1.0);
         let cw = client_w as f32;
         let ch = client_h as f32;
 
         let margin = 14.0 * s;
-        let pad = 4.0 * s;
-        let btn_h = 28.0 * s;
-        let edit_w = 78.0 * s;
-        let gap = 4.0 * s;
-        let help_w = 28.0 * s;
 
-        let panel_w = pad + edit_w + gap + help_w + pad;
-        let panel_h = pad + btn_h + pad;
+        let (panel, edit, help) = if show_bar {
+            let pad = 4.0 * s;
+            let btn_h = 28.0 * s;
+            let edit_w = 78.0 * s;
+            let gap = 4.0 * s;
+            let help_w = 28.0 * s;
 
-        let panel_x = (cw - panel_w - margin).max(8.0 * s);
-        let panel_y = margin.min((ch - panel_h - 8.0 * s).max(4.0 * s));
+            let panel_w = pad + edit_w + gap + help_w + pad;
+            let panel_h = pad + btn_h + pad;
 
-        let edit = Rect {
-            x: panel_x + pad,
-            y: panel_y + pad,
-            w: edit_w,
-            h: btn_h,
-        };
-        let help = Rect {
-            x: edit.x + edit.w + gap,
-            y: panel_y + pad,
-            w: help_w,
-            h: btn_h,
-        };
+            let panel_x = (cw - panel_w - margin).max(8.0 * s);
+            let panel_y = margin.min((ch - panel_h - 8.0 * s).max(4.0 * s));
 
-        Self {
-            panel: Rect {
+            let edit_rect = Rect {
+                x: panel_x + pad,
+                y: panel_y + pad,
+                w: edit_w,
+                h: btn_h,
+            };
+            let help_rect = Rect {
+                x: edit_rect.x + edit_rect.w + gap,
+                y: panel_y + pad,
+                w: help_w,
+                h: btn_h,
+            };
+            let panel_rect = Rect {
                 x: panel_x,
                 y: panel_y,
                 w: panel_w,
                 h: panel_h,
-            },
+            };
+            (Some(panel_rect), Some(edit_rect), Some(help_rect))
+        } else {
+            (None, None, None)
+        };
+
+        let (prev, next) = if show_nav {
+            let nav_w = 40.0 * s;
+            let nav_h = 40.0 * s;
+            let nav_margin = margin.min(((cw - nav_w * 2.0) * 0.25).max(4.0 * s));
+            let nav_y = ((ch - nav_h) * 0.5).max(8.0 * s);
+            let prev_rect = Rect {
+                x: nav_margin,
+                y: nav_y,
+                w: nav_w,
+                h: nav_h,
+            };
+            let next_rect = Rect {
+                x: (cw - nav_w - nav_margin).max(0.0),
+                y: nav_y,
+                w: nav_w,
+                h: nav_h,
+            };
+            (Some(prev_rect), Some(next_rect))
+        } else {
+            (None, None)
+        };
+
+        Self {
+            panel,
             edit,
             help,
+            prev,
+            next,
         }
     }
 
     pub fn hit_test(&self, pt: (f32, f32)) -> Option<ViewerButton> {
-        if self.edit.contains(pt) {
+        if self.edit.is_some_and(|r| r.contains(pt)) {
             Some(ViewerButton::Edit)
-        } else if self.help.contains(pt) {
+        } else if self.help.is_some_and(|r| r.contains(pt)) {
             Some(ViewerButton::Help)
+        } else if self.prev.is_some_and(|r| r.contains(pt)) {
+            Some(ViewerButton::Prev)
+        } else if self.next.is_some_and(|r| r.contains(pt)) {
+            Some(ViewerButton::Next)
         } else {
             None
         }
     }
 
     pub fn contains_point(&self, pt: (f32, f32)) -> bool {
-        self.panel.contains(pt)
+        self.panel.is_some_and(|r| r.contains(pt))
+            || self.prev.is_some_and(|r| r.contains(pt))
+            || self.next.is_some_and(|r| r.contains(pt))
     }
 }
 
@@ -379,19 +432,19 @@ mod tests {
 
     #[test]
     fn viewer_bar_layout_positions_top_right_and_hit_tests() {
-        let layout = ViewerBarLayout::compute(1280, 720, 1.0);
-        // Anchored 14px from top-right corner.
-        approx_eq(layout.panel.x + layout.panel.w, 1280.0 - 14.0);
-        approx_eq(layout.panel.y, 14.0);
+        let layout = ViewerBarLayout::compute(1280, 720, 1.0, true, false);
+        let panel = layout.panel.expect("top-right panel present");
+        let edit = layout.edit.expect("edit button present");
+        let help = layout.help.expect("help button present");
+        assert!(layout.prev.is_none());
+        assert!(layout.next.is_none());
 
-        let edit_center = (
-            layout.edit.x + layout.edit.w * 0.5,
-            layout.edit.y + layout.edit.h * 0.5,
-        );
-        let help_center = (
-            layout.help.x + layout.help.w * 0.5,
-            layout.help.y + layout.help.h * 0.5,
-        );
+        // Anchored 14px from top-right corner.
+        approx_eq(panel.x + panel.w, 1280.0 - 14.0);
+        approx_eq(panel.y, 14.0);
+
+        let edit_center = (edit.x + edit.w * 0.5, edit.y + edit.h * 0.5);
+        let help_center = (help.x + help.w * 0.5, help.y + help.h * 0.5);
         assert_eq!(layout.hit_test(edit_center), Some(ViewerButton::Edit));
         assert_eq!(layout.hit_test(help_center), Some(ViewerButton::Help));
         assert!(layout.contains_point(edit_center));
@@ -400,9 +453,48 @@ mod tests {
         assert!(!layout.contains_point((10.0, 10.0)));
 
         // HiDPI scales proportionally.
-        let hidpi = ViewerBarLayout::compute(2560, 1440, 2.0);
-        approx_eq(hidpi.panel.w, layout.panel.w * 2.0);
-        approx_eq(hidpi.panel.h, layout.panel.h * 2.0);
-        approx_eq(hidpi.panel.x + hidpi.panel.w, 2560.0 - 28.0);
+        let hidpi = ViewerBarLayout::compute(2560, 1440, 2.0, true, true);
+        let hidpi_panel = hidpi.panel.unwrap();
+        approx_eq(hidpi_panel.w, panel.w * 2.0);
+        approx_eq(hidpi_panel.h, panel.h * 2.0);
+        approx_eq(hidpi_panel.x + hidpi_panel.w, 2560.0 - 28.0);
+        let hidpi_prev = hidpi.prev.unwrap();
+        let hidpi_next = hidpi.next.unwrap();
+        approx_eq(hidpi_prev.x, 28.0);
+        approx_eq(hidpi_prev.w, 80.0);
+        approx_eq(hidpi_prev.h, 80.0);
+        approx_eq(hidpi_next.x + hidpi_next.w, 2560.0 - 28.0);
+    }
+
+    #[test]
+    fn viewer_nav_buttons_position_at_edges_and_hit_test() {
+        let layout = ViewerBarLayout::compute(1280, 720, 1.0, true, true);
+        let prev = layout.prev.expect("prev button present");
+        let next = layout.next.expect("next button present");
+
+        // Vertically centered and inset 14px from left/right edges.
+        approx_eq(prev.x, 14.0);
+        approx_eq(prev.y, (720.0 - 40.0) * 0.5);
+        approx_eq(prev.w, 40.0);
+        approx_eq(prev.h, 40.0);
+        approx_eq(next.x + next.w, 1280.0 - 14.0);
+        approx_eq(next.y, prev.y);
+
+        let prev_center = (prev.x + prev.w * 0.5, prev.y + prev.h * 0.5);
+        let next_center = (next.x + next.w * 0.5, next.y + next.h * 0.5);
+        assert_eq!(layout.hit_test(prev_center), Some(ViewerButton::Prev));
+        assert_eq!(layout.hit_test(next_center), Some(ViewerButton::Next));
+        assert!(layout.contains_point(prev_center));
+        assert!(layout.contains_point(next_center));
+        assert_eq!(layout.hit_test((640.0, 360.0)), None);
+        assert!(!layout.contains_point((640.0, 360.0)));
+
+        // Nav-only mode (e.g. error/loading card in multi-image folder) omits top-right pill.
+        let nav_only = ViewerBarLayout::compute(1280, 720, 1.0, false, true);
+        assert!(nav_only.panel.is_none());
+        assert!(nav_only.edit.is_none());
+        assert!(nav_only.help.is_none());
+        assert_eq!(nav_only.hit_test(prev_center), Some(ViewerButton::Prev));
+        assert_eq!(nav_only.hit_test(next_center), Some(ViewerButton::Next));
     }
 }
