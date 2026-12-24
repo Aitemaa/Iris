@@ -6,6 +6,8 @@
 //!
 //! Backends:
 //! * JPEG: `zune-jpeg` (pure Rust) — on all platforms. EXIF orientation via `kamadak-exif`.
+//!   On non-Windows, large fit requests use `jpeg-decoder`'s reduced-IDCT scaling (1/8, 1/4, 1/2)
+//!   so multi-hundred-megapixel images don't get fully decoded just to fill the viewport.
 //!   On Windows, when `max_size` requires ≥ 2× downscaling on both axes, we route large JPEGs
 //!   through WIC so `IWICBitmapScaler` engages native JPEG DCT scaling (`IWICBitmapSourceTransform`
 //!   1/2, 1/4, 1/8 IDCT), avoiding a full-resolution decode.
@@ -51,6 +53,11 @@ pub enum DecodeError {
         hint: Option<String>,
     },
     Corrupt(String),
+    /// The image is too large to decode at full resolution without risking a huge allocation.
+    TooLarge {
+        width: u32,
+        height: u32,
+    },
     Io(String),
     Cancelled,
 }
@@ -71,6 +78,12 @@ impl std::fmt::Display for DecodeError {
                 } else {
                     write!(f, "Could not decode image: {detail}.")
                 }
+            }
+            Self::TooLarge { width, height } => {
+                write!(
+                    f,
+                    "This image is too large to decode safely ({width} × {height})."
+                )
             }
             Self::Io(detail) => write!(f, "Could not read file: {detail}."),
             Self::Cancelled => write!(f, "Image decode was cancelled."),
@@ -141,6 +154,7 @@ pub fn decode_file(path: &Path, max_size: Option<(u32, u32)>) -> Result<DecodedI
             }
             match jpeg::decode_jpeg_file(path, max_size) {
                 Ok(img) => return Ok(img),
+                Err(err @ DecodeError::TooLarge { .. }) => return Err(err),
                 Err(_) => return wic::decode_file_wic(path, max_size),
             }
         }
