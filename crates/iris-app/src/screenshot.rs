@@ -180,6 +180,7 @@ pub fn render_screenshot(opts: &ScreenshotOptions) -> Result<(), String> {
         show_viewer_bar: show_viewer,
         show_viewer_nav: show_viewer,
         hovered_viewer_button: None,
+        hovered_empty_open: false,
     };
 
     let bg = rgba_to_d2d(palette.bg);

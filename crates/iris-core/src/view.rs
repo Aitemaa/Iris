@@ -181,9 +181,10 @@ impl View {
 }
 
 /// Interactive controls inside the auto-hiding Viewer Mode overlays
-/// (top-right `Edit (E)` + `?` pill, and left/right `Prev` / `Next` arrows).
+/// (top-right `Open` + `Edit (E)` + `?` pill, and left/right `Prev` / `Next` arrows).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ViewerButton {
+    Open,
     Edit,
     Help,
     Prev,
@@ -191,7 +192,7 @@ pub enum ViewerButton {
 }
 
 /// Physical-pixel geometry for the Viewer Mode floating controls:
-/// - optional top-right floating pill (`Edit (E)` + `?`)
+/// - optional top-right floating pill (`Open`, `Edit (E)`, `?`)
 /// - optional left/right edge navigation buttons (`Prev` / `Next`)
 ///
 /// Shared across Windows (Direct2D) and Linux (Wayland `wl_shm`) so hit-testing and visuals
@@ -199,6 +200,7 @@ pub enum ViewerButton {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ViewerBarLayout {
     pub panel: Option<Rect>,
+    pub open: Option<Rect>,
     pub edit: Option<Rect>,
     pub help: Option<Rect>,
     pub prev: Option<Rect>,
@@ -223,21 +225,28 @@ impl ViewerBarLayout {
 
         let margin = 14.0 * s;
 
-        let (panel, edit, help) = if show_bar {
+        let (panel, open, edit, help) = if show_bar {
             let pad = 4.0 * s;
             let btn_h = 28.0 * s;
+            let open_w = 72.0 * s;
             let edit_w = 78.0 * s;
             let gap = 4.0 * s;
             let help_w = 28.0 * s;
 
-            let panel_w = pad + edit_w + gap + help_w + pad;
+            let panel_w = pad + open_w + gap + edit_w + gap + help_w + pad;
             let panel_h = pad + btn_h + pad;
 
             let panel_x = (cw - panel_w - margin).max(8.0 * s);
             let panel_y = margin.min((ch - panel_h - 8.0 * s).max(4.0 * s));
 
-            let edit_rect = Rect {
+            let open_rect = Rect {
                 x: panel_x + pad,
+                y: panel_y + pad,
+                w: open_w,
+                h: btn_h,
+            };
+            let edit_rect = Rect {
+                x: open_rect.x + open_rect.w + gap,
                 y: panel_y + pad,
                 w: edit_w,
                 h: btn_h,
@@ -254,9 +263,14 @@ impl ViewerBarLayout {
                 w: panel_w,
                 h: panel_h,
             };
-            (Some(panel_rect), Some(edit_rect), Some(help_rect))
+            (
+                Some(panel_rect),
+                Some(open_rect),
+                Some(edit_rect),
+                Some(help_rect),
+            )
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
 
         let (prev, next) = if show_nav {
@@ -283,6 +297,7 @@ impl ViewerBarLayout {
 
         Self {
             panel,
+            open,
             edit,
             help,
             prev,
@@ -291,7 +306,9 @@ impl ViewerBarLayout {
     }
 
     pub fn hit_test(&self, pt: (f32, f32)) -> Option<ViewerButton> {
-        if self.edit.is_some_and(|r| r.contains(pt)) {
+        if self.open.is_some_and(|r| r.contains(pt)) {
+            Some(ViewerButton::Open)
+        } else if self.edit.is_some_and(|r| r.contains(pt)) {
             Some(ViewerButton::Edit)
         } else if self.help.is_some_and(|r| r.contains(pt)) {
             Some(ViewerButton::Help)
@@ -308,6 +325,40 @@ impl ViewerBarLayout {
         self.panel.is_some_and(|r| r.contains(pt))
             || self.prev.is_some_and(|r| r.contains(pt))
             || self.next.is_some_and(|r| r.contains(pt))
+    }
+}
+
+/// Physical-pixel geometry for the empty-state hint card and its primary "Open image…" button.
+///
+/// Shared across Windows (Direct2D) and Linux (Wayland `wl_shm`) so drawing and hit-testing match.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct EmptyStateLayout {
+    pub panel: Rect,
+    pub open: Option<Rect>,
+}
+
+impl EmptyStateLayout {
+    pub fn compute(client_w: u32, client_h: u32, scale: f32) -> Self {
+        let s = scale.max(1.0);
+        let w = client_w as f32;
+        let h = client_h as f32;
+        let panel_w = (410.0 * s).min(w - 32.0 * s).max(180.0 * s);
+        let panel_h = 172.0 * s;
+        let panel = Rect {
+            x: (w - panel_w) * 0.5,
+            y: (h - panel_h) * 0.5,
+            w: panel_w,
+            h: panel_h,
+        };
+        let open_w = 156.0 * s;
+        let open_h = 34.0 * s;
+        let open = (panel_w >= open_w && panel_h >= open_h).then_some(Rect {
+            x: panel.x + (panel.w - open_w) * 0.5,
+            y: panel.y + 110.0 * s,
+            w: open_w,
+            h: open_h,
+        });
+        Self { panel, open }
     }
 }
 
@@ -434,6 +485,7 @@ mod tests {
     fn viewer_bar_layout_positions_top_right_and_hit_tests() {
         let layout = ViewerBarLayout::compute(1280, 720, 1.0, true, false);
         let panel = layout.panel.expect("top-right panel present");
+        let open = layout.open.expect("open button present");
         let edit = layout.edit.expect("edit button present");
         let help = layout.help.expect("help button present");
         assert!(layout.prev.is_none());
@@ -443,8 +495,10 @@ mod tests {
         approx_eq(panel.x + panel.w, 1280.0 - 14.0);
         approx_eq(panel.y, 14.0);
 
+        let open_center = (open.x + open.w * 0.5, open.y + open.h * 0.5);
         let edit_center = (edit.x + edit.w * 0.5, edit.y + edit.h * 0.5);
         let help_center = (help.x + help.w * 0.5, help.y + help.h * 0.5);
+        assert_eq!(layout.hit_test(open_center), Some(ViewerButton::Open));
         assert_eq!(layout.hit_test(edit_center), Some(ViewerButton::Edit));
         assert_eq!(layout.hit_test(help_center), Some(ViewerButton::Help));
         assert!(layout.contains_point(edit_center));
@@ -492,9 +546,27 @@ mod tests {
         // Nav-only mode (e.g. error/loading card in multi-image folder) omits top-right pill.
         let nav_only = ViewerBarLayout::compute(1280, 720, 1.0, false, true);
         assert!(nav_only.panel.is_none());
+        assert!(nav_only.open.is_none());
         assert!(nav_only.edit.is_none());
         assert!(nav_only.help.is_none());
         assert_eq!(nav_only.hit_test(prev_center), Some(ViewerButton::Prev));
         assert_eq!(nav_only.hit_test(next_center), Some(ViewerButton::Next));
+    }
+
+    #[test]
+    fn empty_state_layout_centers_panel_and_open_button() {
+        let layout = EmptyStateLayout::compute(1280, 720, 1.0);
+        approx_eq(layout.panel.x + layout.panel.w * 0.5, 640.0);
+        approx_eq(layout.panel.y + layout.panel.h * 0.5, 360.0);
+        let open = layout.open.expect("open button present");
+        approx_eq(open.x + open.w * 0.5, 640.0);
+        assert!(open.y > layout.panel.y && open.y + open.h < layout.panel.y + layout.panel.h);
+
+        // HiDPI scales proportionally.
+        let hidpi = EmptyStateLayout::compute(2560, 1440, 2.0);
+        approx_eq(hidpi.panel.w, layout.panel.w * 2.0);
+        approx_eq(hidpi.panel.h, layout.panel.h * 2.0);
+        let hidpi_open = hidpi.open.expect("hidpi open button present");
+        approx_eq(hidpi_open.w, open.w * 2.0);
     }
 }

@@ -23,8 +23,8 @@ use iris_core::edit::{EditDrag, edit_image_dest_rect, hit_test_crop};
 use iris_core::view::ZoomMode;
 use iris_core::{
     Action, CropHandle, CropRect, DecodedImage, DockButton, DockLayout, EditPrompt, EditSession,
-    EditTab, ImageFormat, Palette, Playlist, QuarterTurns, Rect, View, ViewerBarLayout,
-    ViewerButton,
+    EditTab, EmptyStateLayout, ImageFormat, Palette, Playlist, QuarterTurns, Rect, View,
+    ViewerBarLayout, ViewerButton,
 };
 use iris_decode::{
     DecodeError, ExportError, ExportOptions, ExportResult, ImageStore, StoreConfig, StoreEvent,
@@ -99,6 +99,7 @@ struct ExportOutcome {
 
 type SharedScanResult = Arc<Mutex<Option<(u64, Playlist)>>>;
 type SharedDropResult = Arc<Mutex<Option<PathBuf>>>;
+type SharedOpenDialogResult = Arc<Mutex<Option<Result<Option<PathBuf>, String>>>>;
 type SharedExportResult = Arc<Mutex<Option<ExportOutcome>>>;
 type SharedClipboardResult = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
 
@@ -188,6 +189,7 @@ struct WaylandApp {
     viewer_bar_visible: bool,
     viewer_bar_hide_at: Option<Instant>,
     hovered_viewer_button: Option<ViewerButton>,
+    hovered_empty_open: bool,
 
     // Image & viewing state
     store: ImageStore,
@@ -230,6 +232,10 @@ struct WaylandApp {
     dnd_offers: Vec<DndOfferState>,
     active_dnd_offer: Option<WlDataOffer>,
     drop_result: SharedDropResult,
+
+    // XDG portal file picker
+    portal_result: SharedOpenDialogResult,
+    portal_pending: bool,
 
     // Deferred folder scan
     wake_notify: Arc<dyn Fn() + Send + Sync>,
@@ -351,7 +357,9 @@ impl WaylandApp {
             }
         } else if self.dragging {
             2
-        } else if self.viewer_bar_visible && self.hovered_viewer_button.is_some() {
+        } else if self.hovered_empty_open
+            || (self.viewer_bar_visible && self.hovered_viewer_button.is_some())
+        {
             3
         } else if self.is_pannable() {
             1
@@ -411,6 +419,20 @@ impl WaylandApp {
         )
     }
 
+    fn empty_state_visible(&self) -> bool {
+        self.edit.is_none()
+            && self.focused_path.is_none()
+            && self.current_image.is_none()
+            && self.error.is_none()
+            && !self.show_help
+            && self.bench.is_none()
+    }
+
+    fn empty_state_layout(&self) -> EmptyStateLayout {
+        let (pw, ph) = self.physical_size();
+        EmptyStateLayout::compute(pw, ph, self.scale_f32())
+    }
+
     fn hide_viewer_bar(&mut self, conn: &mut Connection<Self>) {
         let changed = self.viewer_bar_visible || self.hovered_viewer_button.is_some();
         self.viewer_bar_visible = false;
@@ -423,6 +445,16 @@ impl WaylandApp {
     }
 
     fn handle_viewer_pointer_motion(&mut self, conn: &mut Connection<Self>) {
+        let empty_hovered = self.empty_state_visible()
+            && self
+                .empty_state_layout()
+                .open
+                .is_some_and(|r| r.contains(self.pointer_pos_physical()));
+        if self.hovered_empty_open != empty_hovered {
+            self.hovered_empty_open = empty_hovered;
+            self.needs_redraw = true;
+            self.update_cursor(conn);
+        }
         if !self.can_show_any_viewer_ui() {
             self.hide_viewer_bar(conn);
             return;
@@ -465,6 +497,9 @@ impl WaylandApp {
             self.last_left_click = None;
             self.dragging = false;
             match btn {
+                ViewerButton::Open => {
+                    self.handle_action(conn, Action::OpenImage);
+                }
                 ViewerButton::Edit => {
                     self.hide_viewer_bar(conn);
                     self.enter_edit_mode(conn, EditTab::Crop);
@@ -491,6 +526,24 @@ impl WaylandApp {
         false
     }
 
+    fn handle_empty_state_click(&mut self, conn: &mut Connection<Self>) -> bool {
+        if !self.empty_state_visible() {
+            return false;
+        }
+        let phys = self.pointer_pos_physical();
+        let layout = self.empty_state_layout();
+        if layout.open.is_some_and(|r| r.contains(phys)) {
+            self.last_left_click = None;
+            self.handle_action(conn, Action::OpenImage);
+            return true;
+        }
+        if layout.panel.contains(phys) {
+            self.last_left_click = None;
+            return true;
+        }
+        false
+    }
+
     fn is_pannable(&self) -> bool {
         if self.edit.is_some() {
             return false;
@@ -508,6 +561,31 @@ impl WaylandApp {
         self.toast = Some(text.into());
         self.toast_expires_at = Some(Instant::now() + TOAST_DURATION);
         self.needs_redraw = true;
+    }
+
+    fn start_open_dialog(&mut self) {
+        if self.portal_pending {
+            return;
+        }
+        self.portal_pending = true;
+        self.show_help = false;
+        self.hovered_empty_open = false;
+        self.needs_redraw = true;
+        let out = Arc::clone(&self.portal_result);
+        let wake = Arc::clone(&self.wake_notify);
+        let spawned = std::thread::Builder::new()
+            .name("iris-portal".to_string())
+            .spawn(move || {
+                let result = crate::linux::portal::open_file_dialog();
+                if let Ok(mut guard) = out.lock() {
+                    *guard = Some(result);
+                }
+                wake();
+            });
+        if spawned.is_err() {
+            self.portal_pending = false;
+            self.show_toast("Could not open file picker");
+        }
     }
 
     fn zoom_percent_label(&self) -> String {
@@ -534,6 +612,7 @@ impl WaylandApp {
         self.loops_completed = 0;
         self.next_anim_at = None;
         self.dragging = false;
+        self.hovered_empty_open = false;
 
         if rescan {
             self.playlist = Some(Playlist::single(path.clone()));
@@ -1319,6 +1398,20 @@ impl WaylandApp {
             self.open_file(conn, dropped, true);
         }
 
+        // 1b. Drain XDG portal file picker result
+        let picked = self.portal_result.lock().ok().and_then(|mut g| g.take());
+        if let Some(result) = picked {
+            self.portal_pending = false;
+            match result {
+                Ok(Some(path)) => self.open_file(conn, path, true),
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("iris: file picker failed: {err}");
+                    self.show_toast("Could not open file picker");
+                }
+            }
+        }
+
         // 2. Drain folder scan result
         let scanned = self.scan_result.lock().ok().and_then(|mut g| g.take());
         if let Some((gen_id, pl)) = scanned
@@ -1510,10 +1603,14 @@ impl WaylandApp {
                     self.toplevel.set_fullscreen(conn, None);
                 }
             }
+            Action::OpenImage => {
+                self.start_open_dialog();
+            }
             Action::ShowHelp => {
                 self.show_help = !self.show_help;
                 if self.show_help {
                     self.hide_viewer_bar(conn);
+                    self.hovered_empty_open = false;
                 }
                 self.needs_redraw = true;
             }
@@ -1751,6 +1848,7 @@ impl WaylandApp {
             show_viewer_bar,
             show_viewer_nav,
             hovered_viewer_button: self.hovered_viewer_button,
+            hovered_empty_open: self.hovered_empty_open,
         };
         self.overlay.draw(&mut canvas, scale, self.palette, &ov);
 
@@ -1958,6 +2056,7 @@ pub fn run(cfg: LaunchConfig) -> i32 {
         viewer_bar_visible: false,
         viewer_bar_hide_at: None,
         hovered_viewer_button: None,
+        hovered_empty_open: false,
 
         store,
         preload_radius,
@@ -1995,6 +2094,8 @@ pub fn run(cfg: LaunchConfig) -> i32 {
         dnd_offers: Vec::new(),
         active_dnd_offer: None,
         drop_result: Arc::new(Mutex::new(None)),
+        portal_result: Arc::new(Mutex::new(None)),
+        portal_pending: false,
 
         wake_notify,
         first_real_present_done: false,
@@ -2293,6 +2394,10 @@ fn wl_pointer_cb(ctx: EventCtx<WaylandApp, WlPointer>) {
         }
         wl_pointer::Event::Leave(_) => {
             ctx.state.dragging = false;
+            if ctx.state.hovered_empty_open {
+                ctx.state.hovered_empty_open = false;
+                ctx.state.needs_redraw = true;
+            }
             ctx.state.hide_viewer_bar(ctx.conn);
             if let Some(ref mut s) = ctx.state.edit
                 && s.drag.is_none()
@@ -2340,6 +2445,9 @@ fn wl_pointer_cb(ctx: EventCtx<WaylandApp, WlPointer>) {
                 BTN_LEFT => {
                     if pressed {
                         if ctx.state.handle_viewer_bar_click(ctx.conn) {
+                            return;
+                        }
+                        if ctx.state.handle_empty_state_click(ctx.conn) {
                             return;
                         }
                         let now = Instant::now();
@@ -2520,7 +2628,7 @@ fn wl_data_device_cb(ctx: EventCtx<WaylandApp, WlDataDevice>) {
 }
 
 /// Parse the first `file://...` URI from a `text/uri-list` payload, percent-decoding UTF-8 bytes.
-fn parse_first_file_uri(uri_list: &str) -> Option<PathBuf> {
+pub(crate) fn parse_first_file_uri(uri_list: &str) -> Option<PathBuf> {
     for raw in uri_list.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -2540,7 +2648,7 @@ fn parse_first_file_uri(uri_list: &str) -> Option<PathBuf> {
     None
 }
 
-fn percent_decode(input: &str) -> Vec<u8> {
+pub(crate) fn percent_decode(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -10,7 +10,7 @@ use std::path::Path;
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use iris_core::action::help_rows;
-use iris_core::{Palette, Rgba, ViewerBarLayout, ViewerButton};
+use iris_core::{EmptyStateLayout, Palette, Rgba, ViewerBarLayout, ViewerButton};
 
 use crate::linux::edit_ui::draw_aa_segment;
 use crate::linux::render::Canvas;
@@ -32,6 +32,7 @@ pub struct OverlayView<'a> {
     pub show_viewer_bar: bool,
     pub show_viewer_nav: bool,
     pub hovered_viewer_button: Option<ViewerButton>,
+    pub hovered_empty_open: bool,
 }
 
 impl OverlayView<'_> {
@@ -147,7 +148,7 @@ impl LinuxOverlay {
         self.ensure_fonts();
 
         if view.empty_hint && view.error.is_none() {
-            self.draw_empty_hint(canvas, s, palette);
+            self.draw_empty_hint(canvas, s, palette, view.hovered_empty_open);
         }
         if let Some(err) = view.error {
             self.draw_error_card(canvas, s, palette, err);
@@ -239,19 +240,22 @@ impl LinuxOverlay {
             .unwrap_or(0.0)
     }
 
-    fn draw_empty_hint(&mut self, canvas: &mut Canvas<'_>, s: f32, palette: Palette) {
+    fn draw_empty_hint(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        s: f32,
+        palette: Palette,
+        open_hovered: bool,
+    ) {
+        let layout = EmptyStateLayout::compute(canvas.width, canvas.height, s);
+        let panel = layout.panel;
         let w = canvas.width as f32;
-        let h = canvas.height as f32;
-        let card_w = (410.0 * s).min(w - 32.0 * s).max(180.0 * s);
-        let card_h = 128.0 * s;
-        let left = (w - card_w) * 0.5;
-        let top = (h - card_h) * 0.5;
 
         canvas.fill_rounded_rect(
-            left,
-            top,
-            left + card_w,
-            top + card_h,
+            panel.x,
+            panel.y,
+            panel.x + panel.w,
+            panel.y + panel.h,
             16.0 * s,
             palette.panel.with_alpha(245),
             Some((palette.line, 1.0 * s)),
@@ -261,9 +265,9 @@ impl LinuxOverlay {
         let accent_bar_h = 3.0 * s;
         canvas.fill_rounded_rect(
             (w - accent_bar_w) * 0.5,
-            top + 18.0 * s,
+            panel.y + 18.0 * s,
             (w + accent_bar_w) * 0.5,
-            top + 18.0 * s + accent_bar_h,
+            panel.y + 18.0 * s + accent_bar_h,
             1.5 * s,
             palette.red,
             None,
@@ -276,7 +280,7 @@ impl LinuxOverlay {
                 font,
                 "Drop an image here to view",
                 w * 0.5,
-                top + 42.0 * s,
+                panel.y + 42.0 * s,
                 16.5 * s,
                 palette.text,
             );
@@ -285,12 +289,47 @@ impl LinuxOverlay {
             render_text_centered(
                 canvas,
                 font,
-                "or pass a file path on the command line  ·  ? for shortcuts",
+                "or drop a file  ·  Ctrl+O  ·  ? for shortcuts",
                 w * 0.5,
-                top + 74.0 * s,
+                panel.y + 74.0 * s,
                 12.5 * s,
                 palette.muted,
             );
+        }
+
+        if let Some(button) = layout.open {
+            let (bg, border, fg) = if open_hovered {
+                (palette.red, None, Rgba::rgb(0xFF, 0xFF, 0xFF))
+            } else {
+                (
+                    palette.surface,
+                    Some((palette.line_strong, 1.0 * s)),
+                    palette.text,
+                )
+            };
+            canvas.fill_rounded_rect(
+                button.x,
+                button.y,
+                button.x + button.w,
+                button.y + button.h,
+                8.0 * s,
+                bg,
+                border,
+            );
+            if let Some(font) = fonts.sans_bold() {
+                let label_px = 12.5 * s;
+                let scaled = font.as_scaled(PxScale::from(label_px));
+                let th = scaled.ascent() - scaled.descent();
+                render_text_centered(
+                    canvas,
+                    font,
+                    "Open image…",
+                    button.x + button.w * 0.5,
+                    button.y + (button.h - th) * 0.5,
+                    label_px,
+                    fg,
+                );
+            }
         }
     }
 
@@ -570,7 +609,9 @@ impl LinuxOverlay {
         let layout = ViewerBarLayout::compute(canvas.width, canvas.height, s, show_bar, show_nav);
         let panel_alpha = if palette.is_dark { 236 } else { 244 };
 
-        if let (Some(p), Some(er), Some(hr)) = (layout.panel, layout.edit, layout.help) {
+        if let (Some(p), Some(or), Some(er), Some(hr)) =
+            (layout.panel, layout.open, layout.edit, layout.help)
+        {
             // Outer floating pill container.
             canvas.fill_rounded_rect(
                 p.x,
@@ -581,6 +622,73 @@ impl LinuxOverlay {
                 palette.panel.with_alpha(panel_alpha),
                 Some((palette.line_strong, 1.0 * s)),
             );
+
+            // --- Open button ---
+            let open_hovered = hovered == Some(ViewerButton::Open);
+            let (open_bg, open_border, open_fg, badge_bg, badge_border, badge_fg) = if open_hovered
+            {
+                (
+                    palette.red,
+                    None,
+                    Rgba::rgb(0xFF, 0xFF, 0xFF),
+                    Rgba::rgb(0xFF, 0xFF, 0xFF).with_alpha(48),
+                    None,
+                    Rgba::rgb(0xFF, 0xFF, 0xFF),
+                )
+            } else {
+                (
+                    palette.surface,
+                    Some((palette.line, 1.0 * s)),
+                    palette.text,
+                    palette.panel,
+                    Some((palette.line_strong, 1.0 * s)),
+                    palette.muted,
+                )
+            };
+            canvas.fill_rounded_rect(
+                or.x,
+                or.y,
+                or.x + or.w,
+                or.y + or.h,
+                6.0 * s,
+                open_bg,
+                open_border,
+            );
+            let open_badge_sz = 18.0 * s;
+            let open_badge_x = or.x + or.w - open_badge_sz - 6.0 * s;
+            let open_badge_y = or.y + (or.h - open_badge_sz) * 0.5;
+            canvas.fill_rounded_rect(
+                open_badge_x,
+                open_badge_y,
+                open_badge_x + open_badge_sz,
+                open_badge_y + open_badge_sz,
+                4.0 * s,
+                badge_bg,
+                badge_border,
+            );
+            let fonts = self.ensure_fonts();
+            if let Some(font) = fonts.sans_bold() {
+                let label_px = 12.0 * s;
+                let scaled = font.as_scaled(PxScale::from(label_px));
+                let th = scaled.ascent() - scaled.descent();
+                let ty = or.y + (or.h - th) * 0.5;
+                render_text_left(canvas, font, "Open", or.x + 11.0 * s, ty, label_px, open_fg);
+            }
+            if let Some(font) = fonts.mono() {
+                let key_px = 10.5 * s;
+                let scaled = font.as_scaled(PxScale::from(key_px));
+                let th = scaled.ascent() - scaled.descent();
+                let ty = open_badge_y + (open_badge_sz - th) * 0.5;
+                render_text_centered(
+                    canvas,
+                    font,
+                    "O",
+                    open_badge_x + open_badge_sz * 0.5,
+                    ty,
+                    key_px,
+                    badge_fg,
+                );
+            }
 
             // --- Edit (E) button ---
             let edit_hovered = hovered == Some(ViewerButton::Edit);

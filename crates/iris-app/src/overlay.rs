@@ -7,7 +7,7 @@
 //! when opening an image file normally.
 
 use iris_core::action::help_rows;
-use iris_core::{Palette, Rgba, ViewerBarLayout, ViewerButton};
+use iris_core::{EmptyStateLayout, Palette, Rgba, ViewerBarLayout, ViewerButton};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND,
@@ -43,6 +43,7 @@ pub struct OverlayView<'a> {
     pub show_viewer_bar: bool,
     pub show_viewer_nav: bool,
     pub hovered_viewer_button: Option<ViewerButton>,
+    pub hovered_empty_open: bool,
 }
 
 impl OverlayView<'_> {
@@ -124,7 +125,7 @@ impl OverlayRenderer {
         let h = client.1 as f32;
 
         if view.empty_hint && view.error.is_none() {
-            self.draw_empty_hint(target, w, h, scale);
+            self.draw_empty_hint(target, w, h, scale, view.hovered_empty_open);
         }
 
         if let Some(err) = view.error {
@@ -304,7 +305,14 @@ impl OverlayRenderer {
         Ok(())
     }
 
-    fn draw_empty_hint(&self, target: &ID2D1RenderTarget, w: f32, h: f32, s: f32) {
+    fn draw_empty_hint(
+        &self,
+        target: &ID2D1RenderTarget,
+        w: f32,
+        h: f32,
+        s: f32,
+        open_hovered: bool,
+    ) {
         let Some(formats) = self.formats.as_ref() else {
             return;
         };
@@ -312,17 +320,14 @@ impl OverlayRenderer {
             return;
         };
 
-        let box_w = (360.0 * s).min(w - 32.0 * s).max(160.0);
-        let box_h = 128.0 * s;
-        let left = (w - box_w) * 0.5;
-        let top = (h - box_h) * 0.5;
-
+        let layout = EmptyStateLayout::compute(w as u32, h as u32, s);
+        let panel = layout.panel;
         let card = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left,
-                top,
-                right: left + box_w,
-                bottom: top + box_h,
+                left: panel.x,
+                top: panel.y,
+                right: panel.x + panel.w,
+                bottom: panel.y + panel.h,
             },
             radiusX: 16.0 * s,
             radiusY: 16.0 * s,
@@ -338,7 +343,7 @@ impl OverlayRenderer {
         let dot = D2D1_ELLIPSE {
             point: Vector2 {
                 X: w * 0.5,
-                Y: top + 24.0 * s,
+                Y: panel.y + 24.0 * s,
             },
             radiusX: 3.5 * s,
             radiusY: 3.5 * s,
@@ -347,10 +352,10 @@ impl OverlayRenderer {
         unsafe { target.FillEllipse(&dot, &brushes.accent_red) };
 
         let main_rect = D2D_RECT_F {
-            left: left + 16.0 * s,
-            top: top + 36.0 * s,
-            right: left + box_w - 16.0 * s,
-            bottom: top + 74.0 * s,
+            left: panel.x + 16.0 * s,
+            top: panel.y + 36.0 * s,
+            right: panel.x + panel.w - 16.0 * s,
+            bottom: panel.y + 74.0 * s,
         };
         draw_text(
             target,
@@ -361,18 +366,54 @@ impl OverlayRenderer {
         );
 
         let sub_rect = D2D_RECT_F {
-            left: left + 16.0 * s,
-            top: top + 74.0 * s,
-            right: left + box_w - 16.0 * s,
-            bottom: top + 108.0 * s,
+            left: panel.x + 16.0 * s,
+            top: panel.y + 74.0 * s,
+            right: panel.x + panel.w - 16.0 * s,
+            bottom: panel.y + 104.0 * s,
         };
         draw_text(
             target,
-            "Press ? for keyboard shortcuts",
+            "or drop a file  ·  Ctrl+O  ·  ? for shortcuts",
             &formats.small_center,
             sub_rect,
             &brushes.text_muted,
         );
+
+        if let Some(button) = layout.open {
+            let btn_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: button.x,
+                    top: button.y,
+                    right: button.x + button.w,
+                    bottom: button.y + button.h,
+                },
+                radiusX: 8.0 * s,
+                radiusY: 8.0 * s,
+            };
+            let (bg, border, fg) = if open_hovered {
+                (&brushes.accent_red, None, &brushes.white)
+            } else {
+                (
+                    &brushes.key_bg,
+                    Some(&brushes.key_border),
+                    &brushes.text_primary,
+                )
+            };
+            // SAFETY: Valid D2D render target and brushes.
+            unsafe {
+                target.FillRoundedRectangle(&btn_rr, bg);
+                if let Some(border) = border {
+                    target.DrawRoundedRectangle(&btn_rr, border, 1.0 * s, None);
+                }
+            }
+            draw_text(
+                target,
+                "Open image…",
+                &formats.small_center,
+                btn_rr.rect,
+                fg,
+            );
+        }
     }
 
     fn draw_error_card(&self, target: &ID2D1RenderTarget, w: f32, h: f32, s: f32, err: &ErrorCard) {
@@ -767,7 +808,9 @@ impl OverlayRenderer {
         };
 
         let layout = ViewerBarLayout::compute(client.0, client.1, s, show_bar, show_nav);
-        if let (Some(p), Some(er), Some(hr)) = (layout.panel, layout.edit, layout.help) {
+        if let (Some(p), Some(or), Some(er), Some(hr)) =
+            (layout.panel, layout.open, layout.edit, layout.help)
+        {
             let panel_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: p.x,
@@ -783,6 +826,80 @@ impl OverlayRenderer {
                 target.FillRoundedRectangle(&panel_rr, &brushes.viewer_panel_bg);
                 target.DrawRoundedRectangle(&panel_rr, &brushes.key_border, 1.0 * s, None);
             }
+
+            // --- Open button ---
+            let open_hovered = hovered == Some(ViewerButton::Open);
+            let open_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: or.x,
+                    top: or.y,
+                    right: or.x + or.w,
+                    bottom: or.y + or.h,
+                },
+                radiusX: 6.0 * s,
+                radiusY: 6.0 * s,
+            };
+            let (open_bg, open_border, open_fg, badge_bg, badge_border, badge_fg) = if open_hovered
+            {
+                (
+                    &brushes.accent_red,
+                    None,
+                    &brushes.white,
+                    &brushes.white_badge_bg,
+                    None,
+                    &brushes.white,
+                )
+            } else {
+                (
+                    &brushes.key_bg,
+                    Some(&brushes.panel_border),
+                    &brushes.text_primary,
+                    &brushes.panel_solid,
+                    Some(&brushes.key_border),
+                    &brushes.text_muted,
+                )
+            };
+            // SAFETY: Valid D2D render target and brushes.
+            unsafe {
+                target.FillRoundedRectangle(&open_rr, open_bg);
+                if let Some(border) = open_border {
+                    target.DrawRoundedRectangle(&open_rr, border, 1.0 * s, None);
+                }
+            }
+            let open_badge_sz = 18.0 * s;
+            let open_badge_x = or.x + or.w - open_badge_sz - 6.0 * s;
+            let open_badge_y = or.y + (or.h - open_badge_sz) * 0.5;
+            let open_badge_rect = D2D_RECT_F {
+                left: open_badge_x,
+                top: open_badge_y,
+                right: open_badge_x + open_badge_sz,
+                bottom: open_badge_y + open_badge_sz,
+            };
+            let open_badge_rr = D2D1_ROUNDED_RECT {
+                rect: open_badge_rect,
+                radiusX: 4.0 * s,
+                radiusY: 4.0 * s,
+            };
+            // SAFETY: Valid D2D render target and brushes.
+            unsafe {
+                target.FillRoundedRectangle(&open_badge_rr, badge_bg);
+                if let Some(border) = badge_border {
+                    target.DrawRoundedRectangle(&open_badge_rr, border, 1.0 * s, None);
+                }
+            }
+            draw_text(
+                target,
+                "Open",
+                &formats.viewer_label,
+                D2D_RECT_F {
+                    left: or.x + 11.0 * s,
+                    top: or.y,
+                    right: open_badge_x - 2.0 * s,
+                    bottom: or.y + or.h,
+                },
+                open_fg,
+            );
+            draw_text(target, "O", &formats.viewer_key, open_badge_rect, badge_fg);
 
             // --- Edit (E) button ---
             let edit_hovered = hovered == Some(ViewerButton::Edit);
