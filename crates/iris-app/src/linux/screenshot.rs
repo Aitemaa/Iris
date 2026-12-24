@@ -134,6 +134,7 @@ pub fn render_screenshot(opts: &ScreenshotOptions) -> Result<(), String> {
             show_viewer_bar: show_viewer,
             show_viewer_nav: show_viewer,
             hovered_viewer_button: None,
+            hovered_empty_open: false,
         };
         overlay.draw(&mut client_canvas, 1.0, palette, &ov);
     }
