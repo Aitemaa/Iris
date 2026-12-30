@@ -1,4 +1,5 @@
 //! Pure-Rust JPEG decoder using `zune-jpeg` + `kamadak-exif` EXIF orientation.
+//! On non-Windows, oversized fit requests use `jpeg-decoder`'s reduced-IDCT scaling.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -14,6 +15,94 @@ use crate::DecodeError;
 use crate::orient::read_exif_orientation;
 use crate::scale::{downscale_bgra, fit_dimensions};
 
+const MAX_JPEG_AXIS: usize = u16::MAX as usize;
+const HUGE_JPEG_PIXELS: u64 = 64_000_000;
+#[cfg(not(windows))]
+const SCALED_DECODE_MIN_AXIS: u32 = 16_384;
+const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_COEFFICIENT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn lifted_limits(options: DecoderOptions) -> DecoderOptions {
+    options
+        .set_max_width(MAX_JPEG_AXIS)
+        .set_max_height(MAX_JPEG_AXIS)
+}
+
+fn jpeg_options(out_colorspace: ColorSpace) -> DecoderOptions {
+    lifted_limits(DecoderOptions::new_fast().jpeg_set_out_colorspace(out_colorspace))
+}
+
+fn pixel_count(width: u32, height: u32) -> u64 {
+    u64::from(width) * u64::from(height)
+}
+
+fn check_output_size(width: u32, height: u32) -> Result<(), DecodeError> {
+    if pixel_count(width, height) * 4 > MAX_OUTPUT_BYTES {
+        return Err(DecodeError::TooLarge { width, height });
+    }
+    Ok(())
+}
+
+/// Upper bound for decoders that hold every `i16` coefficient of the frame in memory.
+fn check_coefficient_size(width: u32, height: u32, components: u8) -> Result<(), DecodeError> {
+    if pixel_count(width, height) * u64::from(components) * 2 > MAX_COEFFICIENT_BYTES {
+        return Err(DecodeError::TooLarge { width, height });
+    }
+    Ok(())
+}
+
+/// Every 8x8 block needs at least one entropy-coded bit, so a smaller file cannot be genuine.
+fn is_too_short_for_dimensions(len: usize, width: u32, height: u32) -> bool {
+    let pixels = pixel_count(width, height);
+    pixels > HUGE_JPEG_PIXELS && (len as u64) < pixels / 512
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct ScanLayout {
+    progressive: bool,
+    /// The first scan carries only some of the components.
+    partial_first_scan: bool,
+}
+
+/// Walk the marker segments up to the first scan header.
+fn read_scan_layout(bytes: &[u8]) -> Option<ScanLayout> {
+    let mut pos = 2;
+    let mut frame: Option<(bool, u8)> = None;
+    loop {
+        if *bytes.get(pos)? != 0xFF {
+            pos += 1;
+            continue;
+        }
+        let marker = *bytes.get(pos + 1)?;
+        if marker == 0xFF {
+            pos += 1;
+            continue;
+        }
+        if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD8) {
+            pos += 2;
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes([
+            *bytes.get(pos + 2)?,
+            *bytes.get(pos + 3)?,
+        ]));
+        match marker {
+            0xC4 | 0xC8 | 0xCC => {}
+            0xC0..=0xCF => frame = Some((marker == 0xC2, *bytes.get(pos + 9)?)),
+            0xDA => {
+                let (progressive, components) = frame?;
+                return Some(ScanLayout {
+                    progressive,
+                    partial_first_scan: *bytes.get(pos + 4)? < components,
+                });
+            }
+            0xD9 => return None,
+            _ => {}
+        }
+        pos += 2 + len;
+    }
+}
+
 /// True if `header` begins with a JPEG SOI + marker prefix (`FF D8 FF`).
 pub fn is_jpeg_magic(header: &[u8]) -> bool {
     header.len() >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF
@@ -24,7 +113,8 @@ pub fn is_jpeg_magic(header: &[u8]) -> bool {
 pub fn probe_jpeg_dimensions(path: &Path) -> Option<(u32, u32)> {
     let file = File::open(path).ok()?;
     let reader = BufReader::new(file);
-    let mut decoder = JpegDecoder::new(reader);
+    let mut decoder =
+        JpegDecoder::new_with_options(reader, lifted_limits(DecoderOptions::new_fast()));
     decoder.decode_headers().ok()?;
     let info = decoder.info()?;
     Some((u32::from(info.width), u32::from(info.height)))
@@ -52,7 +142,7 @@ pub fn decode_jpeg_bytes(
 
     // Construct with BGRA options BEFORE decode_headers() because zune-jpeg selects its
     // color-conversion kernel inside decode_headers() rather than in set_options().
-    let bgra_opts = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::BGRA);
+    let bgra_opts = jpeg_options(ColorSpace::BGRA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), bgra_opts);
     decoder
         .decode_headers()
@@ -67,11 +157,56 @@ pub fn decode_jpeg_bytes(
         return Err(DecodeError::Corrupt("JPEG has zero dimensions".into()));
     }
 
+    if is_too_short_for_dimensions(bytes.len(), raw_w, raw_h) {
+        return Err(DecodeError::Corrupt(
+            "JPEG data is too short for its dimensions".into(),
+        ));
+    }
+
+    let components = info.components;
+    let layout = read_scan_layout(bytes).unwrap_or(ScanLayout {
+        progressive: true,
+        partial_first_scan: true,
+    });
+    // Until decoding starts, zune reports three-component Adobe RGB files as CMYK.
+    let is_rgb = components == 3
+        && matches!(
+            decoder.input_colorspace(),
+            Some(ColorSpace::RGB | ColorSpace::CMYK)
+        );
+
+    #[cfg(not(windows))]
+    if let Some((max_w, max_h)) = max_size
+        && wants_scaled_decode(raw_w, raw_h)
+    {
+        if layout.progressive {
+            check_coefficient_size(raw_w, raw_h, components)?;
+        }
+        if let Some(img) =
+            decode_scaled_for_fit(bytes, orientation, is_rgb, raw_w, raw_h, max_w, max_h)
+        {
+            return Ok(img);
+        }
+    }
+
+    check_output_size(raw_w, raw_h)?;
+    if layout.progressive || layout.partial_first_scan {
+        check_coefficient_size(raw_w, raw_h, components)?;
+    }
+
     // zune-jpeg supports YCbCr -> BGRA directly, while Luma/CMYK/YCCK only support RGBA.
     let (mut pixels, need_rb_swap) = match decoder.input_colorspace() {
+        _ if is_rgb => {
+            let mut dec =
+                JpegDecoder::new_with_options(ZCursor::new(bytes), jpeg_options(ColorSpace::RGB));
+            let px = dec
+                .decode()
+                .map_err(|e| DecodeError::Corrupt(format!("JPEG decode error: {e}")))?;
+            (rgb_to_bgra(&px), false)
+        }
         Some(ColorSpace::Luma) => {
             // Grayscale RGBA has R == G == B, so it is already valid BGRA without swizzling.
-            let rgba_opts = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGBA);
+            let rgba_opts = jpeg_options(ColorSpace::RGBA);
             let mut dec = JpegDecoder::new_with_options(ZCursor::new(bytes), rgba_opts);
             let px = dec
                 .decode()
@@ -79,7 +214,7 @@ pub fn decode_jpeg_bytes(
             (px, false)
         }
         Some(ColorSpace::CMYK | ColorSpace::YCCK) => {
-            let rgba_opts = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGBA);
+            let rgba_opts = jpeg_options(ColorSpace::RGBA);
             let mut dec = JpegDecoder::new_with_options(ZCursor::new(bytes), rgba_opts);
             let px = dec
                 .decode()
@@ -142,4 +277,292 @@ pub fn decode_jpeg_bytes(
         }],
         loop_count: 0,
     })
+}
+
+fn rgb_to_bgra(rgb: &[u8]) -> Vec<u8> {
+    let mut bgra = Vec::with_capacity(rgb.len() / 3 * 4);
+    for px in rgb.as_chunks::<3>().0 {
+        bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+    }
+    bgra
+}
+
+#[cfg(not(windows))]
+fn wants_scaled_decode(raw_w: u32, raw_h: u32) -> bool {
+    pixel_count(raw_w, raw_h) > HUGE_JPEG_PIXELS
+        || raw_w > SCALED_DECODE_MIN_AXIS
+        || raw_h > SCALED_DECODE_MIN_AXIS
+}
+
+/// Size to request so `jpeg-decoder` picks the smallest scale that covers the target on both axes.
+#[cfg(not(windows))]
+fn scale_request(raw_w: u32, raw_h: u32, target_w: u32, target_h: u32) -> Option<(u16, u16)> {
+    let scaled = |len: u32, eighths: u32| (len * eighths).div_ceil(8);
+    let eighths = [1, 2, 4]
+        .into_iter()
+        .find(|&n| scaled(raw_w, n) >= target_w && scaled(raw_h, n) >= target_h)?;
+    // `scale()` accepts a match on either axis, so make the short axis impossible to satisfy.
+    if raw_w >= raw_h {
+        Some((u16::try_from(scaled(raw_w, eighths)).ok()?, u16::MAX))
+    } else {
+        Some((u16::MAX, u16::try_from(scaled(raw_h, eighths)).ok()?))
+    }
+}
+
+/// Reduced-IDCT decode for fit requests; `None` means the caller should use the full decode.
+#[cfg(not(windows))]
+fn decode_scaled_for_fit(
+    bytes: &[u8],
+    orientation: crate::orient::Orientation,
+    is_rgb: bool,
+    raw_w: u32,
+    raw_h: u32,
+    max_w: u32,
+    max_h: u32,
+) -> Option<DecodedImage> {
+    use jpeg_decoder::{CodingProcess, ColorTransform, Decoder as ScaledDecoder, PixelFormat};
+
+    let (source_width, source_height) = orientation.dimensions(raw_w, raw_h);
+    let (target_w, target_h) = fit_dimensions(source_width, source_height, max_w, max_h);
+    let (raw_target_w, raw_target_h) = orientation.dimensions(target_w, target_h);
+    let (req_w, req_h) = scale_request(raw_w, raw_h, raw_target_w, raw_target_h)?;
+
+    let mut dec = ScaledDecoder::new(bytes);
+    dec.read_info().ok()?;
+    let info = dec.info()?;
+    if info.coding_process == CodingProcess::Lossless
+        || (u32::from(info.width), u32::from(info.height)) != (raw_w, raw_h)
+    {
+        return None;
+    }
+    if info.pixel_format == PixelFormat::RGB24 {
+        dec.set_color_transform(if is_rgb {
+            ColorTransform::RGB
+        } else {
+            ColorTransform::YCbCr
+        });
+    }
+
+    let (scaled_w, scaled_h) = dec.scale(req_w, req_h).ok()?;
+    let pixels = dec.decode().ok()?;
+    let expected_pixels = usize::from(scaled_w) * usize::from(scaled_h);
+    let bgra = match info.pixel_format {
+        PixelFormat::RGB24 if pixels.len() == expected_pixels * 3 => rgb_to_bgra(&pixels),
+        PixelFormat::L8 if pixels.len() == expected_pixels => {
+            pixels.iter().flat_map(|&v| [v, v, v, 255]).collect()
+        }
+        _ => return None,
+    };
+    drop(pixels);
+
+    let (scaled_w, scaled_h) = (u32::from(scaled_w), u32::from(scaled_h));
+    let fitted = if (raw_target_w, raw_target_h) == (scaled_w, scaled_h) {
+        bgra
+    } else {
+        downscale_bgra(&bgra, scaled_w, scaled_h, raw_target_w, raw_target_h)
+    };
+    let (final_pixels, width, height) = orientation.apply_bgra(fitted, raw_target_w, raw_target_h);
+
+    Some(DecodedImage {
+        width,
+        height,
+        source_width,
+        source_height,
+        format: ImageFormat::Jpeg,
+        frames: vec![Frame {
+            pixels: final_pixels,
+            delay_ms: 0,
+        }],
+        loop_count: 0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Header-only JPEG: SOI, one SOF, one SOS, no usable image data.
+    fn header_only_jpeg(sof: u8, width: u16, height: u16, first_scan_components: u8) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00];
+        out.extend_from_slice(&[1; 64]);
+        out.extend_from_slice(&[0xFF, sof, 0x00, 17, 8]);
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.push(3);
+        for id in 1..=3 {
+            out.extend_from_slice(&[id, 0x11, 0]);
+        }
+        let len = 6 + 2 * u16::from(first_scan_components);
+        out.extend_from_slice(&[0xFF, 0xDA]);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.push(first_scan_components);
+        for id in 1..=first_scan_components {
+            out.extend_from_slice(&[id, 0]);
+        }
+        out.extend_from_slice(&[0, 0, 0]);
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    #[test]
+    fn output_guard_allows_324mp_and_rejects_65535_square() {
+        assert!(check_output_size(13_504, 24_000).is_ok());
+        assert!(matches!(
+            check_output_size(65_535, 65_535),
+            Err(DecodeError::TooLarge {
+                width: 65_535,
+                height: 65_535
+            })
+        ));
+    }
+
+    #[test]
+    fn coefficient_guard_allows_324mp_and_everything_under_the_old_axis_limit() {
+        assert!(check_coefficient_size(13_504, 24_000, 3).is_ok());
+        assert!(check_coefficient_size(16_384, 16_384, 4).is_ok());
+        assert!(check_coefficient_size(65_535, 65_535, 1).is_err());
+    }
+
+    #[test]
+    fn scan_layout_detects_progressive_and_split_scans() {
+        let layout = |sof, n| read_scan_layout(&header_only_jpeg(sof, 64, 64, n));
+        assert_eq!(
+            layout(0xC0, 3),
+            Some(ScanLayout {
+                progressive: false,
+                partial_first_scan: false
+            })
+        );
+        assert_eq!(
+            layout(0xC0, 1),
+            Some(ScanLayout {
+                progressive: false,
+                partial_first_scan: true
+            })
+        );
+        assert_eq!(
+            layout(0xC2, 3),
+            Some(ScanLayout {
+                progressive: true,
+                partial_first_scan: false
+            })
+        );
+        assert_eq!(read_scan_layout(&[0xFF, 0xD8, 0xFF]), None);
+    }
+
+    #[test]
+    fn tiny_files_with_huge_dimensions_are_rejected_before_decoding() {
+        for (sof, w, h) in [
+            (0xC2, 65_535, 65_535),
+            (0xC2, 13_504, 24_000),
+            (0xC0, 13_504, 24_000),
+        ] {
+            let mut bomb = header_only_jpeg(sof, w, h, 3);
+            for max_size in [Some((1920, 1080)), None] {
+                assert!(decode_jpeg_bytes(&bomb, max_size).is_err());
+            }
+            // Padding past the plausibility check must still hit the memory limits.
+            if w == 65_535 {
+                bomb.resize(9 * 1024 * 1024, 0);
+                for max_size in [Some((1920, 1080)), None] {
+                    assert!(matches!(
+                        decode_jpeg_bytes(&bomb, max_size),
+                        Err(DecodeError::TooLarge { .. })
+                    ));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    mod scaled {
+        use super::*;
+        use crate::orient::Orientation;
+        use jpeg_encoder::{ColorType, Encoder};
+
+        const RGB: [u8; 3] = [40, 120, 200];
+        const BGRA: [u8; 4] = [200, 120, 40, 255];
+
+        fn encode_solid(width: u16, height: u16, progressive: bool) -> Vec<u8> {
+            let data = RGB.repeat(usize::from(width) * usize::from(height));
+            let mut out = Vec::new();
+            let mut enc = Encoder::new(&mut out, 85);
+            enc.set_progressive(progressive);
+            enc.encode(&data, width, height, ColorType::Rgb)
+                .expect("encode test jpeg");
+            out
+        }
+
+        /// Store RGB samples untransformed, with component ids 1-3 and an Adobe marker saying so.
+        fn encode_solid_adobe_rgb(width: u16, height: u16) -> Vec<u8> {
+            let data = RGB.repeat(usize::from(width) * usize::from(height));
+            let mut out = Vec::new();
+            Encoder::new(&mut out, 95)
+                .encode(&data, width, height, ColorType::Ycbcr)
+                .expect("encode test jpeg");
+            let app0_len = usize::from(u16::from_be_bytes([out[4], out[5]]));
+            let mut adobe = vec![0xFF, 0xEE, 0x00, 14];
+            adobe.extend_from_slice(b"Adobe");
+            adobe.extend_from_slice(&[0, 100, 0, 0, 0, 0, 0]);
+            out.splice(2..4 + app0_len, adobe);
+            out
+        }
+
+        fn assert_solid(img: &DecodedImage) {
+            for px in img.frames[0].pixels.as_chunks::<4>().0 {
+                for (got, want) in px.iter().zip(BGRA) {
+                    assert!((i32::from(*got) - i32::from(want)).abs() <= 6, "px={px:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn tall_jpeg_fits_through_scaled_decode_and_opens_in_full() {
+            for progressive in [false, true] {
+                let jpeg = encode_solid(16, 24_000, progressive);
+                let scaled =
+                    decode_scaled_for_fit(&jpeg, Orientation::Normal, false, 16, 24_000, 16, 16)
+                        .expect("scaled path handles RGB24");
+                assert_eq!((scaled.width, scaled.height), (1, 16));
+                assert_eq!((scaled.source_width, scaled.source_height), (16, 24_000));
+                assert_solid(&scaled);
+
+                let full = decode_jpeg_bytes(&jpeg, None).expect("full decode");
+                assert_eq!((full.width, full.height), (16, 24_000));
+                assert_solid(&full);
+            }
+        }
+
+        #[test]
+        fn thin_jpeg_is_never_smaller_than_the_fit_size() {
+            for (w, h) in [(20, 16_400), (16_400, 20)] {
+                let jpeg = encode_solid(w, h, false);
+                let fit = decode_jpeg_bytes(&jpeg, Some((3840, 2160))).expect("fit decode");
+                assert_eq!(
+                    (fit.width, fit.height),
+                    fit_dimensions(u32::from(w), u32::from(h), 3840, 2160)
+                );
+            }
+        }
+
+        #[test]
+        fn truncated_large_jpeg_still_opens_at_fit_size() {
+            let jpeg = encode_solid(16, 24_000, false);
+            for len in [jpeg.len() - 2, jpeg.len() * 7 / 10] {
+                let fit = decode_jpeg_bytes(&jpeg[..len], Some((1920, 1080)))
+                    .expect("falls back to the tolerant decoder");
+                assert_eq!(fit.height, 1080);
+            }
+        }
+
+        #[test]
+        fn adobe_rgb_jpeg_keeps_its_colours_at_fit_and_full_size() {
+            let jpeg = encode_solid_adobe_rgb(16, 24_000);
+            let fit = decode_scaled_for_fit(&jpeg, Orientation::Normal, true, 16, 24_000, 16, 16)
+                .expect("scaled decode");
+            assert_solid(&fit);
+            assert_solid(&decode_jpeg_bytes(&jpeg, Some((16, 16))).expect("fit decode"));
+            assert_solid(&decode_jpeg_bytes(&jpeg, None).expect("full decode"));
+        }
+    }
 }

@@ -49,6 +49,7 @@ pub enum StoreEvent {
     Failed {
         path: PathBuf,
         error: DecodeError,
+        full_resolution: bool,
     },
 }
 
@@ -401,6 +402,7 @@ impl ImageStore {
                     events.push(StoreEvent::Failed {
                         path: res.path,
                         error,
+                        full_resolution: res.full_resolution,
                     });
                 }
             }
@@ -749,6 +751,38 @@ mod tests {
         assert_eq!(events.len(), 1);
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn failed_events_say_whether_the_full_resolution_decode_failed() {
+        let decode_fn: DecodeFn = Arc::new(|_path, max_size| match max_size {
+            Some(_) => Ok(fake_image(400, 200, max_size)),
+            None => Err(DecodeError::TooLarge {
+                width: 400,
+                height: 200,
+            }),
+        });
+        let mut store = ImageStore::with_decoder(
+            StoreConfig {
+                threads: 1,
+                ..StoreConfig::default()
+            },
+            Arc::new(|| {}),
+            decode_fn,
+        );
+        let p = PathBuf::from("huge.jpg");
+        assert!(store.focus(&p, &[], (100, 100)).is_none());
+        assert_eq!(wait_for_events(&mut store, 1).len(), 1);
+
+        store.request_full_resolution(&p);
+        assert!(matches!(
+            wait_for_events(&mut store, 1).as_slice(),
+            [StoreEvent::Failed {
+                full_resolution: true,
+                ..
+            }]
+        ));
+        assert!(store.focus(&p, &[], (100, 100)).is_some());
     }
 
     #[test]
