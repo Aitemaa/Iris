@@ -236,6 +236,8 @@ struct WaylandApp {
     // XDG portal file picker
     portal_result: SharedOpenDialogResult,
     portal_pending: bool,
+    /// Picked file waiting for the user to resolve unsaved edits.
+    pending_open: Option<PathBuf>,
 
     // Deferred folder scan
     wake_notify: Arc<dyn Fn() + Send + Sync>,
@@ -563,13 +565,15 @@ impl WaylandApp {
         self.needs_redraw = true;
     }
 
-    fn start_open_dialog(&mut self) {
+    fn start_open_dialog(&mut self, conn: &mut Connection<Self>) {
         if self.portal_pending {
+            self.show_toast("File picker is already open");
             return;
         }
         self.portal_pending = true;
         self.show_help = false;
         self.hovered_empty_open = false;
+        self.update_cursor(conn);
         self.needs_redraw = true;
         let out = Arc::clone(&self.portal_result);
         let wake = Arc::clone(&self.wake_notify);
@@ -597,7 +601,20 @@ impl WaylandApp {
         }
     }
 
+    fn open_picked_file(&mut self, conn: &mut Connection<Self>, path: PathBuf) {
+        match self.edit.as_mut() {
+            Some(s) if s.exporting => self.pending_open = Some(path),
+            Some(s) if s.is_dirty() => {
+                s.prompt = EditPrompt::UnsavedExit;
+                self.pending_open = Some(path);
+                self.needs_redraw = true;
+            }
+            _ => self.open_file(conn, path, true),
+        }
+    }
+
     fn open_file(&mut self, conn: &mut Connection<Self>, path: PathBuf, rescan: bool) {
+        self.pending_open = None;
         self.edit = None;
         self.compare_via_dock = false;
         if rescan {
@@ -931,9 +948,13 @@ impl WaylandApp {
                 }
                 EditAction::ConfirmDiscard if prompt == EditPrompt::UnsavedExit => {
                     self.exit_edit_mode(conn);
+                    if let Some(path) = self.pending_open.take() {
+                        self.open_file(conn, path, true);
+                    }
                     return;
                 }
                 EditAction::ExitOrCancel => {
+                    self.pending_open = None;
                     if let Some(ref mut s) = self.edit {
                         s.prompt = EditPrompt::None;
                         self.needs_redraw = true;
@@ -1403,7 +1424,7 @@ impl WaylandApp {
         if let Some(result) = picked {
             self.portal_pending = false;
             match result {
-                Ok(Some(path)) => self.open_file(conn, path, true),
+                Ok(Some(path)) => self.open_picked_file(conn, path),
                 Ok(None) => {}
                 Err(err) => {
                     eprintln!("iris: file picker failed: {err}");
@@ -1460,12 +1481,18 @@ impl WaylandApp {
                         // In-place overwrite: clear cached entry so we reload the newly saved file.
                         self.store.trim_for_export();
                     }
-                    self.open_file(conn, saved_path, false);
+                    match self.pending_open.take() {
+                        Some(path) => self.open_file(conn, path, true),
+                        None => self.open_file(conn, saved_path, false),
+                    }
                     self.show_toast(msg);
                 }
                 Err(err) => {
                     if let Some(ref mut s) = self.edit {
                         s.exporting = false;
+                        if self.pending_open.is_some() {
+                            s.prompt = EditPrompt::UnsavedExit;
+                        }
                     }
                     self.show_toast(err.to_string());
                 }
@@ -1604,13 +1631,14 @@ impl WaylandApp {
                 }
             }
             Action::OpenImage => {
-                self.start_open_dialog();
+                self.start_open_dialog(conn);
             }
             Action::ShowHelp => {
                 self.show_help = !self.show_help;
                 if self.show_help {
                     self.hide_viewer_bar(conn);
                     self.hovered_empty_open = false;
+                    self.update_cursor(conn);
                 }
                 self.needs_redraw = true;
             }
@@ -2096,6 +2124,7 @@ pub fn run(cfg: LaunchConfig) -> i32 {
         drop_result: Arc::new(Mutex::new(None)),
         portal_result: Arc::new(Mutex::new(None)),
         portal_pending: false,
+        pending_open: None,
 
         wake_notify,
         first_real_present_done: false,

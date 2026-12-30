@@ -71,6 +71,7 @@ const WM_APP_DECODED: u32 = WM_APP + 1;
 const WM_APP_PLAYLIST: u32 = WM_APP + 2;
 const WM_APP_EXPORT_DONE: u32 = WM_APP + 3;
 const WM_APP_CLIPBOARD_DONE: u32 = WM_APP + 4;
+const WM_APP_OPEN_DIALOG: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const CF_DIB: u32 = 8;
@@ -139,6 +140,7 @@ struct AppState {
     viewer_bar_visible: bool,
     hovered_viewer_button: Option<ViewerButton>,
     hovered_empty_open: bool,
+    open_dialog_active: bool,
     tracking_mouse_leave: bool,
 
     // Edit Mode
@@ -263,6 +265,7 @@ pub fn run(cfg: LaunchConfig) -> i32 {
         viewer_bar_visible: false,
         hovered_viewer_button: None,
         hovered_empty_open: false,
+        open_dialog_active: false,
         tracking_mouse_leave: false,
         edit: None,
         compare_via_dock: false,
@@ -583,11 +586,21 @@ impl AppState {
         }
     }
 
-    fn open_file_dialog(&mut self, hwnd: HWND) {
+    fn request_open_dialog(&mut self, hwnd: HWND) {
+        if self.open_dialog_active {
+            return;
+        }
+        // SAFETY: `hwnd` is valid.
+        self.open_dialog_active =
+            unsafe { PostMessageW(Some(hwnd), WM_APP_OPEN_DIALOG, WPARAM(0), LPARAM(0)) }.is_ok();
         self.show_help = false;
         self.hovered_empty_open = false;
         invalidate(hwnd);
-        match pick_file_with_dialog(hwnd) {
+    }
+
+    fn finish_open_dialog(&mut self, hwnd: HWND, picked: Result<Option<PathBuf>, String>) {
+        self.open_dialog_active = false;
+        match picked {
             Ok(Some(path)) => self.open_dropped_file(hwnd, path),
             Ok(None) => {}
             Err(err) => {
@@ -1662,7 +1675,7 @@ impl AppState {
                 let _ = unsafe { DestroyWindow(hwnd) };
             }
             Action::OpenImage => {
-                self.open_file_dialog(hwnd);
+                self.request_open_dialog(hwnd);
             }
             Action::ShowHelp => {
                 self.show_help = !self.show_help;
@@ -2159,6 +2172,18 @@ unsafe extern "system" fn wnd_proc(
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         // SAFETY: Forward to default proc.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+
+    if msg == WM_APP_OPEN_DIALOG {
+        // The dialog re-enters `wnd_proc`, so no `AppState` reference may be held across it.
+        let picked = pick_file_with_dialog(hwnd);
+        // SAFETY: Re-read the pointer because the window may have been destroyed meanwhile.
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut AppState;
+        // SAFETY: A non-null pointer still refers to the live `AppState` owned by `run()`.
+        if let Some(state) = unsafe { ptr.as_mut() } {
+            state.finish_open_dialog(hwnd, picked);
+        }
+        return LRESULT(0);
     }
 
     // SAFETY: `ptr` points to the live `Box<AppState>` owned by `run()` on the UI thread.

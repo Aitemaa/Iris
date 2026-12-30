@@ -228,7 +228,7 @@ impl ViewerBarLayout {
         let (panel, open, edit, help) = if show_bar {
             let pad = 4.0 * s;
             let btn_h = 28.0 * s;
-            let open_w = 72.0 * s;
+            let open_w = 100.0 * s;
             let edit_w = 78.0 * s;
             let gap = 4.0 * s;
             let help_w = 28.0 * s;

@@ -373,7 +373,7 @@ impl OverlayRenderer {
         };
         draw_text(
             target,
-            "or drop a file  ·  Ctrl+O  ·  ? for shortcuts",
+            "or press Ctrl+O to browse  ·  ? for shortcuts",
             &formats.small_center,
             sub_rect,
             &brushes.text_muted,
@@ -867,12 +867,13 @@ impl OverlayRenderer {
                 }
             }
             let open_badge_sz = 18.0 * s;
-            let open_badge_x = or.x + or.w - open_badge_sz - 6.0 * s;
+            let open_badge_w = 46.0 * s;
+            let open_badge_x = or.x + or.w - open_badge_w - 6.0 * s;
             let open_badge_y = or.y + (or.h - open_badge_sz) * 0.5;
             let open_badge_rect = D2D_RECT_F {
                 left: open_badge_x,
                 top: open_badge_y,
-                right: open_badge_x + open_badge_sz,
+                right: open_badge_x + open_badge_w,
                 bottom: open_badge_y + open_badge_sz,
             };
             let open_badge_rr = D2D1_ROUNDED_RECT {
@@ -899,7 +900,13 @@ impl OverlayRenderer {
                 },
                 open_fg,
             );
-            draw_text(target, "O", &formats.viewer_key, open_badge_rect, badge_fg);
+            draw_text(
+                target,
+                "Ctrl+O",
+                &formats.viewer_key,
+                open_badge_rect,
+                badge_fg,
+            );
 
             // --- Edit (E) button ---
             let edit_hovered = hovered == Some(ViewerButton::Edit);

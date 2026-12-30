@@ -29,6 +29,8 @@ const FIELD_REPLY_SERIAL: u8 = 5;
 const FIELD_DESTINATION: u8 = 6;
 const FIELD_SIGNATURE: u8 = 8;
 
+const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
+
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PENDING_MESSAGES: usize = 64;
 
@@ -41,6 +43,10 @@ pub fn open_file_dialog() -> Result<Option<PathBuf>, String> {
     let mut bus = Bus::connect()?;
     bus.hello()?;
     bus.add_match("type='signal',interface='org.freedesktop.portal.Request',member='Response'")?;
+    bus.add_match(&format!(
+        "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
+         member='NameOwnerChanged',arg0='{PORTAL_NAME}'"
+    ))?;
     let token = format!(
         "iris_open_{}_{}_{}",
         std::process::id(),
@@ -53,9 +59,14 @@ pub fn open_file_dialog() -> Result<Option<PathBuf>, String> {
     let handle = bus.open_file(&token)?;
     let message = bus.wait_signal(&handle, "org.freedesktop.portal.Request", "Response")?;
     let (response, uris) = parse_response_body(&message.body, message.le)?;
-    if response != 0 {
-        // 1 = cancelled by user, 2 = portal/backend failure.
-        return Ok(None);
+    picked_path(response, &uris)
+}
+
+fn picked_path(response: u32, uris: &[String]) -> Result<Option<PathBuf>, String> {
+    match response {
+        0 => {}
+        1 => return Ok(None),
+        code => return Err(format!("file picker ended with response {code}")),
     }
     let uri = uris
         .first()
@@ -83,10 +94,18 @@ struct Message {
     body: Vec<u8>,
 }
 
+impl Message {
+    fn is_name_owner_changed(&self) -> bool {
+        self.msg_type == MSG_SIGNAL
+            && self.interface.as_deref() == Some("org.freedesktop.DBus")
+            && self.member.as_deref() == Some("NameOwnerChanged")
+    }
+}
+
 impl Bus {
     fn connect() -> Result<Self, String> {
         let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
-            .map_err(|_| "DBUS_SESSION_BUS_ADDRESS is not set".to_string())?;
+            .unwrap_or_else(|_| "unix:runtime=yes".to_string());
         let stream = connect_address(&address)?;
         let mut writer = stream
             .try_clone()
@@ -136,13 +155,15 @@ impl Bus {
     fn open_file(&mut self, token: &str) -> Result<String, String> {
         let body = encode_open_file_body(token)?;
         let reply = self.call(
-            "org.freedesktop.portal.Desktop",
+            PORTAL_NAME,
             "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.FileChooser",
             "OpenFile",
             Some("ssa{sv}"),
             &body,
         )?;
+        // Owner changes seen before the reply belong to the portal starting up.
+        self.pending.retain(|m| !m.is_name_owner_changed());
         let mut cur = Cursor::new(&reply.body, reply.le);
         cur.read_string()
             .map_err(|e| format!("invalid OpenFile reply: {e}"))
@@ -209,6 +230,9 @@ impl Bus {
                 && message.member.as_deref() == Some(member)
             {
                 return Ok(message);
+            }
+            if message.is_name_owner_changed() {
+                return Err("the desktop portal stopped while the picker was open".to_string());
             }
             self.stash(message)?;
         }
@@ -782,6 +806,54 @@ mod tests {
             super::super::wayland::parse_first_file_uri(&uris[0]),
             Some(PathBuf::from("/tmp/My Image.jpg"))
         );
+    }
+
+    fn signal(path: &str, interface: &str, member: &str) -> Vec<u8> {
+        let fields = [
+            (FIELD_PATH, FieldValue::ObjectPath(path)),
+            (FIELD_INTERFACE, FieldValue::String(interface)),
+            (FIELD_MEMBER, FieldValue::String(member)),
+        ];
+        let mut bytes = encode_method_call(1, &fields, &[]).unwrap();
+        bytes[1] = MSG_SIGNAL;
+        bytes
+    }
+
+    fn wait_for_response(incoming: &[Vec<u8>]) -> Result<Message, String> {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        for bytes in incoming {
+            theirs.write_all(bytes).unwrap();
+        }
+        let mut bus = Bus {
+            writer: ours.try_clone().unwrap(),
+            reader: BufReader::new(ours),
+            serial: 1,
+            pending: VecDeque::new(),
+        };
+        bus.wait_signal("/request/1", "org.freedesktop.portal.Request", "Response")
+    }
+
+    #[test]
+    fn waiting_ends_when_the_portal_goes_away() {
+        let response = signal("/request/1", "org.freedesktop.portal.Request", "Response");
+        let other = signal("/request/2", "org.freedesktop.portal.Request", "Response");
+        let owner_changed = signal(
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+        );
+        assert!(wait_for_response(&[other.clone(), response]).is_ok());
+        let err = wait_for_response(&[other, owner_changed]).err().unwrap();
+        assert!(err.contains("portal stopped"), "{err}");
+    }
+
+    #[test]
+    fn only_response_one_counts_as_a_cancel() {
+        let uris = ["file:///tmp/a.jpg".to_string()];
+        assert_eq!(picked_path(0, &uris), Ok(Some(PathBuf::from("/tmp/a.jpg"))));
+        assert_eq!(picked_path(1, &[]), Ok(None));
+        assert!(picked_path(2, &[]).is_err());
+        assert!(picked_path(0, &[]).is_err());
     }
 
     #[test]

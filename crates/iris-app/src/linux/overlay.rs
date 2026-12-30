@@ -289,7 +289,7 @@ impl LinuxOverlay {
             render_text_centered(
                 canvas,
                 font,
-                "or drop a file  ·  Ctrl+O  ·  ? for shortcuts",
+                "or press Ctrl+O to browse  ·  ? for shortcuts",
                 w * 0.5,
                 panel.y + 74.0 * s,
                 12.5 * s,
@@ -655,12 +655,13 @@ impl LinuxOverlay {
                 open_border,
             );
             let open_badge_sz = 18.0 * s;
-            let open_badge_x = or.x + or.w - open_badge_sz - 6.0 * s;
+            let open_badge_w = 46.0 * s;
+            let open_badge_x = or.x + or.w - open_badge_w - 6.0 * s;
             let open_badge_y = or.y + (or.h - open_badge_sz) * 0.5;
             canvas.fill_rounded_rect(
                 open_badge_x,
                 open_badge_y,
-                open_badge_x + open_badge_sz,
+                open_badge_x + open_badge_w,
                 open_badge_y + open_badge_sz,
                 4.0 * s,
                 badge_bg,
@@ -682,8 +683,8 @@ impl LinuxOverlay {
                 render_text_centered(
                     canvas,
                     font,
-                    "O",
-                    open_badge_x + open_badge_sz * 0.5,
+                    "Ctrl+O",
+                    open_badge_x + open_badge_w * 0.5,
                     ty,
                     key_px,
                     badge_fg,
