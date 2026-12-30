@@ -2661,7 +2661,8 @@ fn pick_file_with_dialog(hwnd: HWND) -> Result<Option<PathBuf>, String> {
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
     use windows::Win32::UI::Shell::{
-        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FileOpenDialog, IFileOpenDialog,
+        SIGDN_FILESYSPATH,
     };
 
     let dialog: IFileOpenDialog =
@@ -2670,8 +2671,10 @@ fn pick_file_with_dialog(hwnd: HWND) -> Result<Option<PathBuf>, String> {
     let options =
         unsafe { dialog.GetOptions() }.map_err(|e| format!("read dialog options: {e}"))?;
     // SAFETY: `dialog` is a live COM object on the UI thread.
-    unsafe { dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST) }
-        .map_err(|e| format!("configure file dialog: {e}"))?;
+    unsafe {
+        dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR)
+    }
+    .map_err(|e| format!("configure file dialog: {e}"))?;
     // SAFETY: `hwnd` is the live owner window on this UI thread.
     if let Err(err) = unsafe { dialog.Show(Some(hwnd)) } {
         if err.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {

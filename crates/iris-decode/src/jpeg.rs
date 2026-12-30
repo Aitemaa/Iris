@@ -19,6 +19,9 @@ const MAX_JPEG_AXIS: usize = u16::MAX as usize;
 const HUGE_JPEG_PIXELS: u64 = 64_000_000;
 #[cfg(not(windows))]
 const SCALED_DECODE_MIN_AXIS: u32 = 16_384;
+/// `jpeg-decoder` has no scan limit, and even an empty scan costs a pass over every block.
+#[cfg(not(windows))]
+const MAX_SCALED_DECODE_SCANS: usize = 32;
 const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_COEFFICIENT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -57,50 +60,20 @@ fn is_too_short_for_dimensions(len: usize, width: u32, height: u32) -> bool {
     pixels > HUGE_JPEG_PIXELS && (len as u64) < pixels / 512
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct ScanLayout {
-    progressive: bool,
-    /// The first scan carries only some of the components.
-    partial_first_scan: bool,
+/// Component count of the scan header that ends at `end`, the position where zune stopped reading.
+fn first_scan_components(bytes: &[u8], end: usize) -> Option<u8> {
+    (1..=4u8).find(|&n| {
+        let len = 6 + 2 * n;
+        end.checked_sub(usize::from(len) + 2)
+            .and_then(|start| bytes.get(start..start + 5))
+            .is_some_and(|header| header == [0xFF, 0xDA, 0, len, n])
+    })
 }
 
-/// Walk the marker segments up to the first scan header.
-fn read_scan_layout(bytes: &[u8]) -> Option<ScanLayout> {
-    let mut pos = 2;
-    let mut frame: Option<(bool, u8)> = None;
-    loop {
-        if *bytes.get(pos)? != 0xFF {
-            pos += 1;
-            continue;
-        }
-        let marker = *bytes.get(pos + 1)?;
-        if marker == 0xFF {
-            pos += 1;
-            continue;
-        }
-        if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD8) {
-            pos += 2;
-            continue;
-        }
-        let len = usize::from(u16::from_be_bytes([
-            *bytes.get(pos + 2)?,
-            *bytes.get(pos + 3)?,
-        ]));
-        match marker {
-            0xC4 | 0xC8 | 0xCC => {}
-            0xC0..=0xCF => frame = Some((marker == 0xC2, *bytes.get(pos + 9)?)),
-            0xDA => {
-                let (progressive, components) = frame?;
-                return Some(ScanLayout {
-                    progressive,
-                    partial_first_scan: *bytes.get(pos + 4)? < components,
-                });
-            }
-            0xD9 => return None,
-            _ => {}
-        }
-        pos += 2 + len;
-    }
+/// Upper bound on the number of scans: `FF DA` never occurs inside entropy-coded data.
+#[cfg(not(windows))]
+fn max_scan_count(bytes: &[u8]) -> usize {
+    bytes.windows(2).filter(|w| *w == [0xFF, 0xDA]).count()
 }
 
 /// True if `header` begins with a JPEG SOI + marker prefix (`FF D8 FF`).
@@ -164,22 +137,22 @@ pub fn decode_jpeg_bytes(
     }
 
     let components = info.components;
-    let layout = read_scan_layout(bytes).unwrap_or(ScanLayout {
-        progressive: true,
-        partial_first_scan: true,
-    });
-    // Until decoding starts, zune reports three-component Adobe RGB files as CMYK.
-    let is_rgb = components == 3
-        && matches!(
-            decoder.input_colorspace(),
-            Some(ColorSpace::RGB | ColorSpace::CMYK)
-        );
+    let sequential = info.sof.is_sequential_dct();
+    let scan_header_end = decoder
+        .inner_reader()
+        .position()
+        .ok()
+        .and_then(|pos| usize::try_from(pos).ok());
+    let full_first_scan =
+        scan_header_end.and_then(|end| first_scan_components(bytes, end)) == Some(components);
+    let is_rgb = components == 3 && decoder.input_colorspace() == Some(ColorSpace::RGB);
 
     #[cfg(not(windows))]
     if let Some((max_w, max_h)) = max_size
         && wants_scaled_decode(raw_w, raw_h)
+        && max_scan_count(bytes) <= MAX_SCALED_DECODE_SCANS
     {
-        if layout.progressive {
+        if !sequential {
             check_coefficient_size(raw_w, raw_h, components)?;
         }
         if let Some(img) =
@@ -190,7 +163,7 @@ pub fn decode_jpeg_bytes(
     }
 
     check_output_size(raw_w, raw_h)?;
-    if layout.progressive || layout.partial_first_scan {
+    if !sequential || !full_first_scan {
         check_coefficient_size(raw_w, raw_h, components)?;
     }
 
@@ -424,30 +397,34 @@ mod tests {
     }
 
     #[test]
-    fn scan_layout_detects_progressive_and_split_scans() {
-        let layout = |sof, n| read_scan_layout(&header_only_jpeg(sof, 64, 64, n));
-        assert_eq!(
-            layout(0xC0, 3),
-            Some(ScanLayout {
-                progressive: false,
-                partial_first_scan: false
-            })
-        );
-        assert_eq!(
-            layout(0xC0, 1),
-            Some(ScanLayout {
-                progressive: false,
-                partial_first_scan: true
-            })
-        );
-        assert_eq!(
-            layout(0xC2, 3),
-            Some(ScanLayout {
-                progressive: true,
-                partial_first_scan: false
-            })
-        );
-        assert_eq!(read_scan_layout(&[0xFF, 0xD8, 0xFF]), None);
+    fn first_scan_components_reads_the_header_where_decoding_stopped() {
+        for n in 1..=4 {
+            let mut bytes = vec![0xAB, 0xFF, 0xDA, 0, 6 + 2 * n, n];
+            bytes.resize(bytes.len() + 2 * usize::from(n) + 3, 0);
+            let end = bytes.len();
+            bytes.extend_from_slice(&[0x12, 0x34]);
+            assert_eq!(first_scan_components(&bytes, end), Some(n));
+            assert_eq!(first_scan_components(&bytes, end + 1), None);
+        }
+        assert_eq!(first_scan_components(&[0xFF, 0xDA], 2), None);
+        assert_eq!(first_scan_components(&[], 40), None);
+    }
+
+    #[test]
+    fn headers_hidden_from_the_decoder_do_not_bypass_the_memory_limit() {
+        let decoy = header_only_jpeg(0xC0, 23_000, 23_000, 3);
+        let decoy = &decoy[2..decoy.len() - 2];
+        let mut hidden = vec![0xFF, 0xD0];
+        hidden.extend_from_slice(&u16::try_from(decoy.len() + 2).unwrap().to_be_bytes());
+        hidden.extend_from_slice(decoy);
+
+        let mut bomb = header_only_jpeg(0xC2, 23_000, 23_000, 3);
+        bomb.splice(2..2, hidden);
+        bomb.resize(2 * 1024 * 1024, 0);
+        assert!(matches!(
+            decode_jpeg_bytes(&bomb, None),
+            Err(DecodeError::TooLarge { .. })
+        ));
     }
 
     #[test]
@@ -514,6 +491,27 @@ mod tests {
                     assert!((i32::from(*got) - i32::from(want)).abs() <= 6, "px={px:?}");
                 }
             }
+        }
+
+        #[test]
+        fn normal_jpegs_stay_far_below_the_scan_limit() {
+            assert_eq!(max_scan_count(&encode_solid(64, 64, false)), 1);
+            let progressive = max_scan_count(&encode_solid(64, 64, true));
+            assert!((2..=MAX_SCALED_DECODE_SCANS / 2).contains(&progressive));
+        }
+
+        #[test]
+        fn repeated_empty_scans_skip_the_scaled_decode() {
+            let mut jpeg = encode_solid(16_400, 64, true);
+            let sos = jpeg.windows(2).rposition(|w| w == [0xFF, 0xDA]).unwrap();
+            let len = usize::from(jpeg[sos + 3]);
+            let scan = jpeg[sos..sos + 2 + len].to_vec();
+            jpeg.truncate(jpeg.len() - 2);
+            jpeg.extend(scan.repeat(200_000));
+            jpeg.extend_from_slice(&[0xFF, 0xD9]);
+            let start = std::time::Instant::now();
+            let _ = decode_jpeg_bytes(&jpeg, Some((1920, 1080)));
+            assert!(start.elapsed() < std::time::Duration::from_secs(20));
         }
 
         #[test]

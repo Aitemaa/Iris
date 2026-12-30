@@ -161,3 +161,11 @@ fn decodes_animated_gif_with_disposal_and_delays() {
     assert_eq!(frame_px(2, 1, 1), [0, 0, 0, 0]);
     assert_eq!(frame_px(2, 12, 12), [255, 0, 0, 255]);
 }
+
+#[test]
+fn mislabelled_progressive_cmyk_jpeg_does_not_panic() {
+    let path = fixture("progressive_cmyk_labelled_baseline.jpg");
+    for max_size in [None, Some((40, 40))] {
+        let _ = decode_file(&path, max_size);
+    }
+}
