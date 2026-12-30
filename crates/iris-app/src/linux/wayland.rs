@@ -1409,8 +1409,16 @@ impl WaylandApp {
                         self.install_image(conn, image, is_upgrade);
                     }
                 }
-                StoreEvent::Failed { path, error } => {
+                StoreEvent::Failed {
+                    path,
+                    error,
+                    full_resolution,
+                } => {
                     if self.focused_path.as_deref() == Some(path.as_path()) {
+                        if full_resolution && self.current_image.is_some() {
+                            self.show_toast("Couldn't load full resolution");
+                            continue;
+                        }
                         self.current_image = None;
                         self.loading_label = None;
                         self.next_anim_at = None;

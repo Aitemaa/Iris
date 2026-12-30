@@ -6,8 +6,7 @@
 //!
 //! Backends:
 //! * JPEG: `zune-jpeg` (pure Rust) — on all platforms. EXIF orientation via `kamadak-exif`.
-//!   On non-Windows, large fit requests use `jpeg-decoder`'s reduced-IDCT scaling (1/8, 1/4, 1/2)
-//!   so multi-hundred-megapixel images don't get fully decoded just to fill the viewport.
+//!   On non-Windows, large fit requests use `jpeg-decoder`'s reduced-IDCT scaling.
 //!   On Windows, when `max_size` requires ≥ 2× downscaling on both axes, we route large JPEGs
 //!   through WIC so `IWICBitmapScaler` engages native JPEG DCT scaling (`IWICBitmapSourceTransform`
 //!   1/2, 1/4, 1/8 IDCT), avoiding a full-resolution decode.
@@ -53,7 +52,6 @@ pub enum DecodeError {
         hint: Option<String>,
     },
     Corrupt(String),
-    /// The image is too large to decode at full resolution without risking a huge allocation.
     TooLarge {
         width: u32,
         height: u32,

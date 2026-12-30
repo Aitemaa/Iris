@@ -427,7 +427,11 @@ impl AppState {
                     self.set_decoded_image(hwnd, image, reset_view);
                     need_repaint = true;
                 }
-                StoreEvent::Failed { path, error } => {
+                StoreEvent::Failed {
+                    path,
+                    error,
+                    full_resolution,
+                } => {
                     if self.focused_path.as_ref() != Some(&path) {
                         continue;
                     }
@@ -445,6 +449,10 @@ impl AppState {
                         // SAFETY: `hwnd` is valid.
                         let _ = unsafe { DestroyWindow(hwnd) };
                         return;
+                    }
+                    if full_resolution && self.current_image.is_some() {
+                        self.show_toast(hwnd, "Couldn't load full resolution".to_string());
+                        continue;
                     }
                     self.show_decode_error(hwnd, &path, &error);
                     need_repaint = true;
