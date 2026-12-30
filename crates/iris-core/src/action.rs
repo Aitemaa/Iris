@@ -60,6 +60,7 @@ pub enum Action {
     /// Esc: leave fullscreen if fullscreen, otherwise close.
     Escape,
     Close,
+    OpenImage,
     ShowHelp,
     // Edit Mode (v0.3):
     EditMode,
@@ -130,6 +131,7 @@ pub fn action_for_key(vk: u16, mods: Modifiers) -> Option<Action> {
         (VK_F11, false, false) => Some(Action::ToggleFullscreen),
         (VK_ESCAPE, false, false) => Some(Action::Escape),
         (VK_W, true, false) => Some(Action::Close),
+        (VK_O, true, false) => Some(Action::OpenImage),
         (VK_OEM_2, false, true) => Some(Action::ShowHelp),
 
         (VK_E, false, false) => Some(Action::EditMode),
@@ -202,6 +204,7 @@ pub fn action_for_linux_evdev(keycode: u32, mods: Modifiers) -> Option<Action> {
     const KEY_E: u32 = 18;
     const KEY_R: u32 = 19;
     const KEY_I: u32 = 23;
+    const KEY_O: u32 = 24;
     const KEY_C: u32 = 46;
     const KEY_SLASH: u32 = 53;
     const KEY_KPMINUS: u32 = 74;
@@ -232,6 +235,7 @@ pub fn action_for_linux_evdev(keycode: u32, mods: Modifiers) -> Option<Action> {
         (KEY_F11, false, false) => Some(Action::ToggleFullscreen),
         (KEY_ESC, false, false) => Some(Action::Escape),
         (KEY_W, true, false) => Some(Action::Close),
+        (KEY_O, true, false) => Some(Action::OpenImage),
         (KEY_SLASH, false, true) => Some(Action::ShowHelp),
 
         (KEY_E, false, false) => Some(Action::EditMode),
@@ -315,6 +319,7 @@ pub fn edit_action_for_linux_evdev(keycode: u32, mods: Modifiers) -> Option<Edit
 const HELP_ROWS: &[(&str, &str)] = &[
     ("← / → / PgUp / PgDn", "Previous / next image"),
     ("Home / End", "First / last in folder"),
+    ("Ctrl+O", "Open image"),
     ("Wheel / + / -", "Zoom in / out"),
     ("0 / 1", "Fit to window / 100%"),
     ("Drag", "Pan when zoomed"),
@@ -393,6 +398,8 @@ mod tests {
         assert_eq!(action_for_key(VK_ESCAPE, NONE), Some(Action::Escape));
         assert_eq!(action_for_key(VK_W, CTRL), Some(Action::Close));
         assert_eq!(action_for_key(VK_W, NONE), None);
+        assert_eq!(action_for_key(VK_O, CTRL), Some(Action::OpenImage));
+        assert_eq!(action_for_key(VK_O, NONE), None);
         assert_eq!(action_for_key(VK_OEM_2, SHIFT), Some(Action::ShowHelp));
         assert_eq!(action_for_key(VK_OEM_2, NONE), None);
         assert_eq!(action_for_key(VK_R, NONE), Some(Action::RotateCw));
@@ -478,6 +485,8 @@ mod tests {
         );
         assert_eq!(action_for_linux_evdev(1, NONE), Some(Action::Escape));
         assert_eq!(action_for_linux_evdev(17, CTRL), Some(Action::Close));
+        assert_eq!(action_for_linux_evdev(24, CTRL), Some(Action::OpenImage));
+        assert_eq!(action_for_linux_evdev(24, NONE), None);
         assert_eq!(action_for_linux_evdev(53, SHIFT), Some(Action::ShowHelp));
         assert_eq!(action_for_linux_evdev(53, NONE), None);
         assert_eq!(action_for_linux_evdev(18, NONE), Some(Action::EditMode));

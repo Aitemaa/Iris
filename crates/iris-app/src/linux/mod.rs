@@ -3,6 +3,7 @@
 pub mod bench;
 pub mod edit_ui;
 pub mod overlay;
+pub mod portal;
 pub mod render;
 pub mod screenshot;
 pub mod shm;

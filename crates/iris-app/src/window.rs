@@ -13,8 +13,8 @@ use iris_core::action::VK_COMPARE;
 use iris_core::edit::{EditDrag, edit_image_dest_rect, hit_test_crop};
 use iris_core::{
     Action, CropHandle, CropRect, DecodedImage, DockButton, DockLayout, EditAction, EditPrompt,
-    EditSession, EditTab, ImageFormat, Palette, Playlist, Rect, ToneSlider, View, ViewerBarLayout,
-    ViewerButton,
+    EditSession, EditTab, EmptyStateLayout, ImageFormat, Palette, Playlist, Rect, ToneSlider, View,
+    ViewerBarLayout, ViewerButton,
 };
 use iris_decode::{
     DecodeError, ExportError, ExportOptions, ExportResult, ImageStore, StoreConfig, StoreEvent,
@@ -71,6 +71,7 @@ const WM_APP_DECODED: u32 = WM_APP + 1;
 const WM_APP_PLAYLIST: u32 = WM_APP + 2;
 const WM_APP_EXPORT_DONE: u32 = WM_APP + 3;
 const WM_APP_CLIPBOARD_DONE: u32 = WM_APP + 4;
+const WM_APP_OPEN_DIALOG: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const CF_DIB: u32 = 8;
@@ -138,6 +139,8 @@ struct AppState {
     show_help: bool,
     viewer_bar_visible: bool,
     hovered_viewer_button: Option<ViewerButton>,
+    hovered_empty_open: bool,
+    open_dialog_active: bool,
     tracking_mouse_leave: bool,
 
     // Edit Mode
@@ -261,6 +264,8 @@ pub fn run(cfg: LaunchConfig) -> i32 {
         show_help: false,
         viewer_bar_visible: false,
         hovered_viewer_button: None,
+        hovered_empty_open: false,
+        open_dialog_active: false,
         tracking_mouse_leave: false,
         edit: None,
         compare_via_dock: false,
@@ -577,6 +582,7 @@ impl AppState {
             self.exit_edit_mode(hwnd);
         }
         self.hide_viewer_bar(hwnd);
+        self.hovered_empty_open = false;
         self.playlist = Some(Playlist::single(path.clone()));
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.focus_path(hwnd, path.clone(), &[]);
@@ -585,6 +591,30 @@ impl AppState {
             self.spawn_folder_scan(path);
         } else {
             self.pending_folder_scan = Some(path);
+        }
+    }
+
+    fn request_open_dialog(&mut self, hwnd: HWND) {
+        if self.open_dialog_active {
+            return;
+        }
+        // SAFETY: `hwnd` is valid.
+        self.open_dialog_active =
+            unsafe { PostMessageW(Some(hwnd), WM_APP_OPEN_DIALOG, WPARAM(0), LPARAM(0)) }.is_ok();
+        self.show_help = false;
+        self.hovered_empty_open = false;
+        invalidate(hwnd);
+    }
+
+    fn finish_open_dialog(&mut self, hwnd: HWND, picked: Result<Option<PathBuf>, String>) {
+        self.open_dialog_active = false;
+        match picked {
+            Ok(Some(path)) => self.open_dropped_file(hwnd, path),
+            Ok(None) => {}
+            Err(err) => {
+                write_stderr(&format!("iris: file picker failed: {err}"));
+                self.show_toast(hwnd, "Could not open file picker".to_string());
+            }
         }
     }
 
@@ -1413,7 +1443,9 @@ impl AppState {
             } else {
                 IDC_ARROW
             }
-        } else if self.viewer_bar_visible && self.hovered_viewer_button.is_some() {
+        } else if self.hovered_empty_open
+            || (self.viewer_bar_visible && self.hovered_viewer_button.is_some())
+        {
             IDC_HAND
         } else {
             return false;
@@ -1470,12 +1502,26 @@ impl AppState {
         }
     }
 
+    fn empty_state_visible(&self) -> bool {
+        self.edit.is_none()
+            && self.current_image.is_none()
+            && self.focused_path.is_none()
+            && self.error.is_none()
+            && !self.show_help
+            && self.bench.is_none()
+    }
+
+    fn empty_state_layout(&self) -> EmptyStateLayout {
+        EmptyStateLayout::compute(self.client_size.0, self.client_size.1, self.dpi_scale())
+    }
+
     fn handle_viewer_mouse_move(&mut self, hwnd: HWND, lp: LPARAM) {
-        if !self.can_show_any_viewer_ui() {
-            self.hide_viewer_bar(hwnd);
-            return;
-        }
-        if !self.tracking_mouse_leave {
+        let phys = (
+            input::get_x_lparam(lp) as f32,
+            input::get_y_lparam(lp) as f32,
+        );
+        let empty_visible = self.empty_state_visible();
+        if (empty_visible || self.can_show_any_viewer_ui()) && !self.tracking_mouse_leave {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -1487,11 +1533,19 @@ impl AppState {
                 self.tracking_mouse_leave = true;
             }
         }
-
-        let phys = (
-            input::get_x_lparam(lp) as f32,
-            input::get_y_lparam(lp) as f32,
-        );
+        let empty_hovered = empty_visible
+            && self
+                .empty_state_layout()
+                .open
+                .is_some_and(|r| r.contains(phys));
+        if self.hovered_empty_open != empty_hovered {
+            self.hovered_empty_open = empty_hovered;
+            invalidate(hwnd);
+        }
+        if !self.can_show_any_viewer_ui() {
+            self.hide_viewer_bar(hwnd);
+            return;
+        }
         let layout = self.viewer_bar_layout();
         let hovered = layout.hit_test(phys);
         let in_bar = layout.contains_point(phys);
@@ -1525,7 +1579,27 @@ impl AppState {
 
     fn handle_viewer_mouse_leave(&mut self, hwnd: HWND) {
         self.tracking_mouse_leave = false;
+        if self.hovered_empty_open {
+            self.hovered_empty_open = false;
+            invalidate(hwnd);
+        }
         self.hide_viewer_bar(hwnd);
+    }
+
+    fn handle_empty_state_click(&mut self, hwnd: HWND, lp: LPARAM) -> bool {
+        if !self.empty_state_visible() {
+            return false;
+        }
+        let phys = (
+            input::get_x_lparam(lp) as f32,
+            input::get_y_lparam(lp) as f32,
+        );
+        let layout = self.empty_state_layout();
+        if layout.open.is_some_and(|r| r.contains(phys)) {
+            self.handle_action(hwnd, Action::OpenImage);
+            return true;
+        }
+        layout.panel.contains(phys)
     }
 
     fn handle_viewer_bar_click(&mut self, hwnd: HWND, lp: LPARAM) -> bool {
@@ -1539,6 +1613,9 @@ impl AppState {
         let layout = self.viewer_bar_layout();
         if let Some(btn) = layout.hit_test(phys) {
             match btn {
+                ViewerButton::Open => {
+                    self.handle_action(hwnd, Action::OpenImage);
+                }
                 ViewerButton::Edit => {
                     self.hide_viewer_bar(hwnd);
                     self.enter_edit_mode(hwnd, EditTab::Crop);
@@ -1605,10 +1682,14 @@ impl AppState {
                 // SAFETY: `hwnd` is valid.
                 let _ = unsafe { DestroyWindow(hwnd) };
             }
+            Action::OpenImage => {
+                self.request_open_dialog(hwnd);
+            }
             Action::ShowHelp => {
                 self.show_help = !self.show_help;
                 if self.show_help {
                     self.hide_viewer_bar(hwnd);
+                    self.hovered_empty_open = false;
                 }
                 invalidate(hwnd);
             }
@@ -1676,6 +1757,9 @@ impl AppState {
             return;
         }
         if self.handle_viewer_bar_click(hwnd, lp) {
+            return;
+        }
+        if self.handle_empty_state_click(hwnd, lp) {
             return;
         }
         if self.current_image.is_none() {
@@ -1973,6 +2057,7 @@ impl AppState {
             show_viewer_bar: self.viewer_bar_visible && self.can_show_viewer_bar(),
             show_viewer_nav: self.viewer_bar_visible && self.can_show_viewer_nav(),
             hovered_viewer_button: self.hovered_viewer_button,
+            hovered_empty_open: self.hovered_empty_open,
         };
 
         let edit_geo = self.edit.as_ref().and_then(|s| self.edit_geometry(s));
@@ -2095,6 +2180,18 @@ unsafe extern "system" fn wnd_proc(
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         // SAFETY: Forward to default proc.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+
+    if msg == WM_APP_OPEN_DIALOG {
+        // The dialog re-enters `wnd_proc`, so no `AppState` reference may be held across it.
+        let picked = pick_file_with_dialog(hwnd);
+        // SAFETY: Re-read the pointer because the window may have been destroyed meanwhile.
+        let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut AppState;
+        // SAFETY: A non-null pointer still refers to the live `AppState` owned by `run()`.
+        if let Some(state) = unsafe { ptr.as_mut() } {
+            state.finish_open_dialog(hwnd, picked);
+        }
+        return LRESULT(0);
     }
 
     // SAFETY: `ptr` points to the live `Box<AppState>` owned by `run()` on the UI thread.
@@ -2240,7 +2337,9 @@ unsafe extern "system" fn wnd_proc(
             if state.edit.is_some() {
                 // Forward double-clicks inside Edit Mode so double-clicking sliders resets them.
                 state.handle_lbutton_down(hwnd, lparam);
-            } else if !state.handle_viewer_bar_click(hwnd, lparam) {
+            } else if !state.handle_viewer_bar_click(hwnd, lparam)
+                && !state.handle_empty_state_click(hwnd, lparam)
+            {
                 state.toggle_fullscreen(hwnd);
             }
             LRESULT(0)
@@ -2556,6 +2655,41 @@ fn format_decode_error_without_duplicate_hint(error: &DecodeError, hint: Option<
         return "Unsupported image format or missing codec.".to_string();
     }
     full
+}
+
+fn pick_file_with_dialog(hwnd: HWND) -> Result<Option<PathBuf>, String> {
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{
+        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("create file dialog: {e}"))?;
+    let options =
+        unsafe { dialog.GetOptions() }.map_err(|e| format!("read dialog options: {e}"))?;
+    // SAFETY: `dialog` is a live COM object on the UI thread.
+    unsafe { dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST) }
+        .map_err(|e| format!("configure file dialog: {e}"))?;
+    // SAFETY: `hwnd` is the live owner window on this UI thread.
+    if let Err(err) = unsafe { dialog.Show(Some(hwnd)) } {
+        if err.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {
+            return Ok(None);
+        }
+        return Err(format!("show file dialog: {err}"));
+    }
+    // SAFETY: `Show` succeeded, so the dialog has a selected result item.
+    let item = unsafe { dialog.GetResult() }.map_err(|e| format!("read dialog selection: {e}"))?;
+    // SAFETY: `item` is a live shell item; the returned string is a valid NUL-terminated path.
+    let name = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+        .map_err(|e| format!("read selected path: {e}"))?;
+    // SAFETY: `GetDisplayName` returns a valid NUL-terminated UTF-16 string.
+    let text = unsafe { name.to_string() }
+        .map_err(|e| format!("selected path is not valid UTF-16: {e}"))?;
+    // SAFETY: `GetDisplayName` allocated the buffer with `CoTaskMemAlloc`; free it after copying.
+    unsafe { CoTaskMemFree(Some(name.0 as *const c_void)) };
+    Ok(Some(PathBuf::from(text)))
 }
 
 fn write_stderr(msg: &str) {
