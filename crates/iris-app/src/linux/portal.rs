@@ -27,9 +27,12 @@ const FIELD_MEMBER: u8 = 3;
 const FIELD_ERROR_NAME: u8 = 4;
 const FIELD_REPLY_SERIAL: u8 = 5;
 const FIELD_DESTINATION: u8 = 6;
+const FIELD_SENDER: u8 = 7;
 const FIELD_SIGNATURE: u8 = 8;
 
+const BUS_NAME: &str = "org.freedesktop.DBus";
 const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
+const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PENDING_MESSAGES: usize = 64;
@@ -42,10 +45,13 @@ static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub fn open_file_dialog() -> Result<Option<PathBuf>, String> {
     let mut bus = Bus::connect()?;
     bus.hello()?;
-    bus.add_match("type='signal',interface='org.freedesktop.portal.Request',member='Response'")?;
     bus.add_match(&format!(
-        "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
+        "type='signal',sender='{BUS_NAME}',interface='{BUS_NAME}',\
          member='NameOwnerChanged',arg0='{PORTAL_NAME}'"
+    ))?;
+    let portal = bus.portal_owner()?;
+    bus.add_match(&format!(
+        "type='signal',sender='{portal}',interface='{REQUEST_INTERFACE}',member='Response'"
     ))?;
     let token = format!(
         "iris_open_{}_{}_{}",
@@ -56,8 +62,8 @@ pub fn open_file_dialog() -> Result<Option<PathBuf>, String> {
             .unwrap_or_default(),
         TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed)
     );
-    let handle = bus.open_file(&token)?;
-    let message = bus.wait_signal(&handle, "org.freedesktop.portal.Request", "Response")?;
+    let handle = bus.open_file(&portal, &token)?;
+    let message = bus.wait_response(&portal, &handle)?;
     let (response, uris) = parse_response_body(&message.body, message.le)?;
     picked_path(response, &uris)
 }
@@ -87,6 +93,8 @@ struct Message {
     le: bool,
     msg_type: u8,
     reply_serial: Option<u32>,
+    /// Unique name of the sending connection, filled in by the bus so it cannot be forged.
+    sender: Option<String>,
     path: Option<String>,
     interface: Option<String>,
     member: Option<String>,
@@ -95,10 +103,11 @@ struct Message {
 }
 
 impl Message {
-    fn is_name_owner_changed(&self) -> bool {
+    fn is_signal(&self, sender: &str, interface: &str, member: &str) -> bool {
         self.msg_type == MSG_SIGNAL
-            && self.interface.as_deref() == Some("org.freedesktop.DBus")
-            && self.member.as_deref() == Some("NameOwnerChanged")
+            && self.sender.as_deref() == Some(sender)
+            && self.interface.as_deref() == Some(interface)
+            && self.member.as_deref() == Some(member)
     }
 }
 
@@ -127,48 +136,66 @@ impl Bus {
     }
 
     fn hello(&mut self) -> Result<(), String> {
-        self.call(
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "Hello",
-            None,
-            &[],
-        )?;
+        self.call_bus("Hello", None, &[])?;
         Ok(())
     }
 
     fn add_match(&mut self, rule: &str) -> Result<(), String> {
         let mut body = Vec::new();
         push_string(&mut body, rule)?;
-        self.call(
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "AddMatch",
-            Some("s"),
-            &body,
-        )?;
+        self.call_bus("AddMatch", Some("s"), &body)?;
         Ok(())
     }
 
-    fn open_file(&mut self, token: &str) -> Result<String, String> {
+    /// Unique bus name of the running portal, starting it first if needed.
+    fn portal_owner(&mut self) -> Result<String, String> {
+        let mut name = Vec::new();
+        push_string(&mut name, PORTAL_NAME)?;
+        let mut start = name.clone();
+        align_vec(&mut start, 4);
+        push_u32_raw(&mut start, 0);
+        // Fails for a running portal that has no service file, so only the owner lookup decides.
+        let _ = self.call_bus("StartServiceByName", Some("su"), &start);
+        let reply = self.call_bus("GetNameOwner", Some("s"), &name)?;
+        Cursor::new(&reply.body, reply.le)
+            .read_string()
+            .map_err(|e| format!("invalid GetNameOwner reply: {e}"))
+    }
+
+    fn open_file(&mut self, portal: &str, token: &str) -> Result<String, String> {
         let body = encode_open_file_body(token)?;
+        // Owner changes seen so far belong to the portal starting up.
+        self.pending.clear();
         let reply = self.call(
-            PORTAL_NAME,
+            portal,
             "/org/freedesktop/portal/desktop",
             "org.freedesktop.portal.FileChooser",
             "OpenFile",
             Some("ssa{sv}"),
             &body,
         )?;
-        // Owner changes seen before the reply belong to the portal starting up.
-        self.pending.retain(|m| !m.is_name_owner_changed());
         let mut cur = Cursor::new(&reply.body, reply.le);
         cur.read_string()
             .map_err(|e| format!("invalid OpenFile reply: {e}"))
     }
 
+    fn call_bus(
+        &mut self,
+        member: &str,
+        signature: Option<&str>,
+        body: &[u8],
+    ) -> Result<Message, String> {
+        self.call(
+            BUS_NAME,
+            "/org/freedesktop/DBus",
+            BUS_NAME,
+            member,
+            signature,
+            body,
+        )
+    }
+
+    /// `destination` must be a unique name or the bus itself: only its own replies are accepted.
     fn call(
         &mut self,
         destination: &str,
@@ -196,45 +223,37 @@ impl Bus {
 
         loop {
             let message = self.read_message()?;
+            let from_bus = message.sender.as_deref() == Some(BUS_NAME);
+            let from_destination = message.sender.as_deref() == Some(destination);
             if message.reply_serial == Some(serial) {
                 match message.msg_type {
-                    MSG_METHOD_RETURN => return Ok(message),
-                    MSG_ERROR => return Err(format_bus_error(&message)),
+                    MSG_METHOD_RETURN if from_destination => return Ok(message),
+                    MSG_ERROR if from_destination || from_bus => {
+                        return Err(format_bus_error(&message));
+                    }
                     _ => {}
                 }
             }
-            self.stash(message)?;
+            if message.msg_type == MSG_SIGNAL && (from_destination || from_bus) {
+                self.stash(message)?;
+            }
         }
     }
 
-    fn wait_signal(
-        &mut self,
-        path: &str,
-        interface: &str,
-        member: &str,
-    ) -> Result<Message, String> {
-        if let Some(idx) = self.pending.iter().position(|m| {
-            m.msg_type == MSG_SIGNAL
-                && m.path.as_deref() == Some(path)
-                && m.interface.as_deref() == Some(interface)
-                && m.member.as_deref() == Some(member)
-        }) && let Some(message) = self.pending.remove(idx)
-        {
-            return Ok(message);
-        }
+    fn wait_response(&mut self, portal: &str, handle: &str) -> Result<Message, String> {
         loop {
-            let message = self.read_message()?;
-            if message.msg_type == MSG_SIGNAL
-                && message.path.as_deref() == Some(path)
-                && message.interface.as_deref() == Some(interface)
-                && message.member.as_deref() == Some(member)
+            let message = match self.pending.pop_front() {
+                Some(message) => message,
+                None => self.read_message()?,
+            };
+            if message.is_signal(portal, REQUEST_INTERFACE, "Response")
+                && message.path.as_deref() == Some(handle)
             {
                 return Ok(message);
             }
-            if message.is_name_owner_changed() {
+            if message.is_signal(BUS_NAME, BUS_NAME, "NameOwnerChanged") {
                 return Err("the desktop portal stopped while the picker was open".to_string());
             }
-            self.stash(message)?;
         }
     }
 
@@ -284,6 +303,7 @@ impl Bus {
             le,
             msg_type,
             reply_serial: fields.reply_serial,
+            sender: fields.sender,
             path: fields.path,
             interface: fields.interface,
             member: fields.member,
@@ -364,6 +384,7 @@ fn connect_address(address: &str) -> Result<UnixStream, String> {
     Err(last_error)
 }
 
+#[derive(Copy, Clone)]
 enum FieldValue<'a> {
     ObjectPath(&'a str),
     String(&'a str),
@@ -448,6 +469,7 @@ struct ParsedFields {
     interface: Option<String>,
     member: Option<String>,
     error_name: Option<String>,
+    sender: Option<String>,
     reply_serial: Option<u32>,
 }
 
@@ -617,6 +639,7 @@ fn parse_header_fields(data: &[u8], le: bool) -> Result<ParsedFields, String> {
         interface: None,
         member: None,
         error_name: None,
+        sender: None,
         reply_serial: None,
     };
     while cur.pos < data.len() {
@@ -639,6 +662,7 @@ fn parse_header_fields(data: &[u8], le: bool) -> Result<ParsedFields, String> {
                     FIELD_INTERFACE => fields.interface = Some(value),
                     FIELD_MEMBER => fields.member = Some(value),
                     FIELD_ERROR_NAME => fields.error_name = Some(value),
+                    FIELD_SENDER => fields.sender = Some(value),
                     _ => {}
                 }
             }
@@ -808,43 +832,100 @@ mod tests {
         );
     }
 
-    fn signal(path: &str, interface: &str, member: &str) -> Vec<u8> {
-        let fields = [
-            (FIELD_PATH, FieldValue::ObjectPath(path)),
-            (FIELD_INTERFACE, FieldValue::String(interface)),
-            (FIELD_MEMBER, FieldValue::String(member)),
-        ];
-        let mut bytes = encode_method_call(1, &fields, &[]).unwrap();
-        bytes[1] = MSG_SIGNAL;
+    const PORTAL: &str = ":1.5";
+    const STRANGER: &str = ":1.9";
+
+    fn message(msg_type: u8, sender: &str, fields: &[(u8, FieldValue<'_>)]) -> Vec<u8> {
+        let mut all = vec![(FIELD_SENDER, FieldValue::String(sender))];
+        all.extend_from_slice(fields);
+        let mut bytes = encode_method_call(1, &all, &[]).unwrap();
+        bytes[1] = msg_type;
         bytes
     }
 
-    fn wait_for_response(incoming: &[Vec<u8>]) -> Result<Message, String> {
+    fn signal(sender: &str, path: &str, interface: &str, member: &str) -> Vec<u8> {
+        message(
+            MSG_SIGNAL,
+            sender,
+            &[
+                (FIELD_PATH, FieldValue::ObjectPath(path)),
+                (FIELD_INTERFACE, FieldValue::String(interface)),
+                (FIELD_MEMBER, FieldValue::String(member)),
+            ],
+        )
+    }
+
+    fn owner_changed(sender: &str) -> Vec<u8> {
+        signal(
+            sender,
+            "/org/freedesktop/DBus",
+            BUS_NAME,
+            "NameOwnerChanged",
+        )
+    }
+
+    fn bus_receiving(incoming: &[Vec<u8>]) -> (Bus, UnixStream) {
         let (ours, mut theirs) = UnixStream::pair().unwrap();
         for bytes in incoming {
             theirs.write_all(bytes).unwrap();
         }
-        let mut bus = Bus {
+        let bus = Bus {
             writer: ours.try_clone().unwrap(),
             reader: BufReader::new(ours),
             serial: 1,
             pending: VecDeque::new(),
         };
-        bus.wait_signal("/request/1", "org.freedesktop.portal.Request", "Response")
+        (bus, theirs)
+    }
+
+    fn wait_for_response(incoming: &[Vec<u8>]) -> Result<Message, String> {
+        let (mut bus, theirs) = bus_receiving(incoming);
+        drop(theirs);
+        bus.wait_response(PORTAL, "/request/1")
     }
 
     #[test]
     fn waiting_ends_when_the_portal_goes_away() {
-        let response = signal("/request/1", "org.freedesktop.portal.Request", "Response");
-        let other = signal("/request/2", "org.freedesktop.portal.Request", "Response");
-        let owner_changed = signal(
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "NameOwnerChanged",
-        );
+        let response = signal(PORTAL, "/request/1", REQUEST_INTERFACE, "Response");
+        let other = signal(PORTAL, "/request/2", REQUEST_INTERFACE, "Response");
         assert!(wait_for_response(&[other.clone(), response]).is_ok());
-        let err = wait_for_response(&[other, owner_changed]).err().unwrap();
+        let err = wait_for_response(&[other, owner_changed(BUS_NAME)])
+            .err()
+            .unwrap();
         assert!(err.contains("portal stopped"), "{err}");
+    }
+
+    #[test]
+    fn signals_from_other_programs_are_ignored() {
+        let forged = signal(STRANGER, "/request/1", REQUEST_INTERFACE, "Response");
+        let real = signal(PORTAL, "/request/1", REQUEST_INTERFACE, "Response");
+        let mut incoming = vec![owner_changed(STRANGER)];
+        incoming.extend(vec![forged; MAX_PENDING_MESSAGES * 2]);
+        incoming.push(real);
+        let message = wait_for_response(&incoming).unwrap();
+        assert_eq!(message.sender.as_deref(), Some(PORTAL));
+    }
+
+    #[test]
+    fn replies_from_other_programs_are_ignored() {
+        fn reply(msg_type: u8, sender: &str) -> Vec<u8> {
+            let mut bytes = message(msg_type, sender, &[]);
+            let fields_len = bytes.len() - 16;
+            bytes.extend([FIELD_REPLY_SERIAL, 1, b'u', 0, 1, 0, 0, 0]);
+            let total = u32::try_from(fields_len + 8).unwrap();
+            bytes[12..16].copy_from_slice(&total.to_le_bytes());
+            bytes
+        }
+        let call = |incoming: &[Vec<u8>]| {
+            let (mut bus, _theirs) = bus_receiving(incoming);
+            bus.call(PORTAL, "/x", "a.b", "OpenFile", None, &[])
+        };
+        let forged = reply(MSG_METHOD_RETURN, STRANGER);
+        let forged_error = reply(MSG_ERROR, STRANGER);
+        let real = reply(MSG_METHOD_RETURN, PORTAL);
+        let message = call(&[forged, forged_error, real]).unwrap();
+        assert_eq!(message.sender.as_deref(), Some(PORTAL));
+        assert!(call(&[reply(MSG_ERROR, BUS_NAME)]).is_err());
     }
 
     #[test]
@@ -878,16 +959,7 @@ mod tests {
         bus.hello().expect("Hello");
         bus.add_match("type='signal',interface='org.freedesktop.portal.Request',member='Response'")
             .expect("AddMatch");
-        let reply = bus
-            .call(
-                "org.freedesktop.DBus",
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "GetId",
-                None,
-                &[],
-            )
-            .expect("GetId");
+        let reply = bus.call_bus("GetId", None, &[]).expect("GetId");
         let mut cur = Cursor::new(&reply.body, reply.le);
         let id = cur.read_string().expect("GetId reply string");
         assert!(!id.is_empty());
