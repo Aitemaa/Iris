@@ -105,6 +105,10 @@ Requires Rust 1.88+ (edition 2024).
 
 ### Linux (Wayland / CachyOS + Niri)
 
+Download `iris-<version>-linux-x64.tar.gz` from the [Releases](https://github.com/Aitemaa/Iris/releases) page (needs glibc 2.35 or newer, such as Ubuntu 22.04 or Debian 12), unpack it, and run `./packaging/linux/install.sh`.
+
+To build from source instead:
+
 ```bash
 cargo build --release -p iris-app    # → target/release/iris (~1.8 MiB, zero GUI .so deps)
 cargo test --workspace
